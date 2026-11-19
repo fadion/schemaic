@@ -18,25 +18,6 @@ Most of what is missing from `schemaic` already exists one layer down, in the MC
 `schemaic-core`/`schemaic-db`, so each item here is wiring and a guide page, not new logic.
 Every new command obeys the connection's CLI access opt-in, as the existing ones do.
 
-### `schemaic describe --ddl`
-
-- `describe` prints columns only (type, null, default, key). `--ddl` adds the `CREATE` statement,
-  the indexes and the foreign keys.
-- The MCP tool `describe_table` already fetches all three. **Move that fetch to one function both
-  call** instead of writing a second one in `cli::catalog`, so the two answers can't drift.
-- `--format json` carries the same parts as fields, not a single text blob.
-
-### `schemaic sample` and `schemaic search`
-
-- `sample <table> [--limit N]` is the CLI twin of the MCP `sample_rows` tool. It reads rows, so it
-  goes through the same read path as `query` (`cli::query::read_only_query` on a sealed handle),
-  never a hand-built `SELECT` sent past it.
-- `search <text>` is the twin of `search_objects`: names first, then columns, then definition
-  bodies, in that order. Names match through `schema::object_name_matches`, the one predicate
-  every schema search uses (`AGENTS.md`); bodies through `core::body_search::body_hits`.
-- The body tier is new to MCP as well (next section), so the CLI and the MCP server get it in
-  the same change and from one function.
-
 ### `schemaic sessions`, `schemaic kill` and `--watch`
 
 - `sessions` lists the server's sessions (`Db::fetch_sessions`). Only on engines where
@@ -57,12 +38,6 @@ Every new command obeys the connection's CLI access opt-in, as the existing ones
   `users::supports_users` says yes, so not DuckDB or SQLite.
 - No grant or revoke from the CLI in this release. Changing access would go through `run_ddl`
   and its preview, which has no headless form yet (see `schemaic migrate` below).
-
-### Fix the stale `schemaic mcp --help`
-
-- The doc comment on `Command::Mcp` (`cli::args`) lists 8 tools; the server has 13. Generate the
-  list from `McpTool` instead of writing it out, so it can't drift again, or test it against
-  `tools_list`.
 
 ## Next release: MCP
 
@@ -99,12 +74,6 @@ functions:
 - Candidate resources: the database list, one per table (DDL, indexes, foreign keys). **Not**
   `agent_log.jsonl`: it holds other calls' SQL and values.
 - Candidate prompts: *optimise this query*, *review this table*, *explain this schema*.
-
-### `search_objects` searches definition bodies
-
-- Add the body tier (`core::body_search::body_hits`) after names and columns, from the same
-  function `schemaic search` uses. It reads the catalogue, not rows, so it needs the schema level
-  only.
 
 ## Under consideration
 

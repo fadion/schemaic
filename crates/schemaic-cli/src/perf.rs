@@ -18,7 +18,7 @@ use schemaic_core::workload::{
     self as wl, IndexFinding, IndexProblem, MissingIndex, SizeEntry, StatementStat, Unavailable,
 };
 
-fn col(name: &str, type_name: &str) -> Column {
+pub(crate) fn col(name: &str, type_name: &str) -> Column {
     Column {
         name: name.into(),
         type_name: type_name.into(),
@@ -26,15 +26,15 @@ fn col(name: &str, type_name: &str) -> Column {
     }
 }
 
-fn text(s: impl Into<String>) -> Value {
+pub(crate) fn text(s: impl Into<String>) -> Value {
     Value::Str(s.into())
 }
 
-fn opt_text(s: Option<&str>) -> Value {
+pub(crate) fn opt_text(s: Option<&str>) -> Value {
     s.map_or(Value::Null, |s| Value::Str(s.to_string()))
 }
 
-fn opt_uint(n: Option<u64>) -> Value {
+pub(crate) fn opt_uint(n: Option<u64>) -> Value {
     n.map_or(Value::Null, Value::UInt)
 }
 

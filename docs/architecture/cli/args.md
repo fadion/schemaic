@@ -21,7 +21,7 @@ connected to the database named after the user, the unscoped landing the exec gu
 no-database arm exists to stop, reached without the guard seeing it
 (`a_blank_database_is_refused_at_parse_time`, `a_zero_timeout_or_limit_is_refused`).
 **`-c` falls back to `SCHEMAIC_CONNECTION` and `-d` to `SCHEMAIC_DATABASE`** (clap's `env`; a
-flag on the command line wins), on `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `statements`, `indexes` and `sizes` alike, `-c` on
+flag on the command line wins), on `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes` and `sizes` alike, `-c` on
 `databases`, `ping` and `locks`
 (through `ConnArgs`), both on `mcp` (through `McpTarget`) and both on `compare`, whose
 `--source-*` pair has no fallback (below), so an agent's shell is pointed at a connection and a database once. A `SCHEMAIC_DATABASE` that is set
@@ -38,7 +38,7 @@ footer and only a caller that asks should get a non-zero exit for rows read corr
 (`fail_on_cap_is_an_opt_in_query_flag`). `exec` has no `--limit` and its cap bounds only what
 is printed, so there is nothing for the flag to report (`exec_has_no_fail_on_cap_flag`).
 **`OutputArgs { format, no_header }` is flattened into every subcommand that prints rows** —
-`list`, `databases`, `ping`, `tables`, `describe`, `statements`, `indexes`, `sizes`, `locks`, `query`, `explain` and `exec` — in place of a `format`
+`list`, `databases`, `ping`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `locks`, `query`, `explain` and `exec` — in place of a `format`
 field of each one's own, so `--no-header` is on all of them at once
 (`no_header_is_on_every_row_printing_subcommand`).
 `OutputArgs::output()` is `format::Output::new`, and whether the pair goes together is judged
@@ -182,7 +182,7 @@ how the statement spells it, and the name must be one the statement could spell 
 statement: binding it, and every refusal that depends on the statement, is `run.rs`'s `bind`.
 **`ConnArgs` is `Target` without the database** — `-c` or `--url`, `--read-only` and
 `--password-stdin`, flattened into
-`Target { conn, database }` for `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `statements`, `indexes` and `sizes`, and taken alone by the
+`Target { conn, database }` for `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes` and `sizes`, and taken alone by the
 three subcommands with
 no database to run in: `databases` lists the names `-d` takes, `ping` asks whether the
 server answers at all, and `locks` reads the server's sessions rather than one database's, so
@@ -220,6 +220,18 @@ answer without one. `tables` has `--limit` at `DEFAULT_LIMIT`, like `query`; `de
 none, and passing one is a parse error — it names one table, so there is nothing to cap, and
 `run.rs` holds it to a memory bound instead (`tables_takes_a_target_and_a_limit`,
 `describe_takes_one_table_and_a_target`). Both default `--timeout` to `DEFAULT_TIMEOUT_SECS`.
+`describe --ddl` adds the `CREATE` statement, the indexes and the foreign keys
+(`describe_takes_ddl_and_leaves_it_off_by_default`); its help says the table is then named as
+`tables` lists it, since that half resolves the name against the catalogue rather than in SQL, and
+that csv cannot hold it — a refusal `run.rs` makes, not clap.
+**`sample <table>` and `search <text>` are the MCP `sample_rows` and `search_objects` on the
+command line** (`cli/inspect.md`), each with a whole `Target`, `OutputArgs` and `--timeout` at
+`DEFAULT_TIMEOUT_SECS`. `sample`'s `--limit` defaults to `SAMPLE_LIMIT`, 10, the tool's default —
+the same figure written twice, since `mcp.rs`'s `SAMPLE_ROWS_DEFAULT` is a literal of its own
+rather than defined from it as `PERF_ROWS` is from `PERF_LIMIT` — and has no ceiling, where the
+tool refuses past 50 (`sample_takes_a_table_and_a_limit_of_ten`). `search`'s `--limit` is
+`query`'s `DEFAULT_LIMIT`, 200 (`search_takes_the_text_and_the_query_limit`). Both refuse `0` and
+a missing positional at parse time.
 **`statements`, `indexes`, `sizes` and `locks` are the MCP server's four performance tools on
 the command line**, and take what those tools take as flags. `statements` has a `Target`,
 `--order total|mean|calls` (default `total`), read by `parse_statement_order` through
@@ -271,6 +283,13 @@ asked, and the variable alone still serves (`mcp_refuses_an_exported_connection_
 which points the arg's `env` at a variable no other test reads). The level's absence and
 `--ai-data` without a `--url` are `run.rs`'s to settle (`mcp_takes_a_url_and_its_data_level`,
 which also holds `mcp` with neither `-c` nor `--url` to a parse error).
+**`mcp --help` names every tool a standalone server can offer**, those that read rows after the
+words *Let it read data* and the rest before them. It is `Command::Mcp`'s doc comment, a hand
+list, so two tests read it against `McpTool::ALL`: every tool that is not `needs_panel` named and
+none that is (`the_mcp_help_names_every_tool_a_standalone_server_offers`), and each one's place
+against the phrase following `reads_row_data`
+(`the_mcp_help_puts_the_row_reading_tools_behind_the_data_level`). The list had fallen four behind
+— `index_health`, `table_sizes`, `top_statements` and `current_locks` were missing from it.
 **`wants_cli` is the routing predicate, and it is an allowlist of the *first* argument rather
 than "are there any arguments".** This binary is re-invoked with argv by things that are not the
 CLI — the Velopack installer and updater (`--veloapp-install`, `--veloapp-updated`,
@@ -286,7 +305,8 @@ app's own binary a new subcommand does not reach the CLI until its name is added
 until both names went in (`every_subcommand_routes_to_the_cli`) — and `mcp`, which is not
 the app's `--mcp-serve` above though both start the one server, and `export` after it,
 `dump` after that, `explain` after that, `compare` after that, `completions` after that,
-`import` after that, and `statements`, `indexes`, `sizes` and `locks` after that.
+`import` after that, `statements`, `indexes`, `sizes` and `locks` after that, and `sample` and
+`search` after those.
 `schemaic.com` calls
 `run::main` without asking, so a missing name shows everywhere except through it. **That test
 and `the_help_text_names_every_subcommand` read the names off clap's `Command`**

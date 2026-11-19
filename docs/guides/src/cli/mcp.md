@@ -86,7 +86,7 @@ Nothing the server offers writes to the database. What it can read depends on th
 | `list_databases` | The databases' names                                    | Always                      |
 | `list_schema`    | An overview of the server, or one database in full      | Always                      |
 | `describe_table` | One table's definition and foreign keys                 | Always                      |
-| `search_objects` | Tables, views and columns by part of their name         | Always                      |
+| `search_objects` | Tables and views by part of their name; given a database, its routines, events, columns and definitions too | Always |
 | `compare_schemas` | The SQL that would make one database's structure match another's | Always            |
 | `index_health`   | One database's unused, duplicate and redundant indexes  | Always                      |
 | `table_sizes`    | One database's largest tables and indexes               | Always                      |

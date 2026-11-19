@@ -2068,8 +2068,9 @@ Re-introducing the anti-patterns these guard against is a regression:
   appeared in its owner). They were two predicates and the palette's simply **had no object arm**,
   so on a PostgreSQL connection Ctrl+P for a type you were looking at in the sidebar returned
   nothing. **The name-versus-term rule underneath all of them is `schema::object_name_matches`** —
-  the ER diagram's find bar (`erd::search`) is the third surface and the MCP server's
-  `search_objects` (`cli::mcp::format_search_hits`, the one a model asks) the fourth, each a
+  the ER diagram's find bar (`erd::search`) is the third surface and `cli::inspect::search` the
+  fourth — the MCP server's `search_objects` (the one a model asks) and `schemaic search` both
+  matching through it — each a
   *caller* rather than another spelling, and `TableInfo::matches_search`/`any_column_matches` were
   folded onto it rather than each keeping its own `to_lowercase().contains`. The empty needle is why
   that matters beyond tidiness: the predicate owns the rule that an empty term matches nothing (every caller answers "no

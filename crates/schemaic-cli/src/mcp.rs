@@ -57,6 +57,7 @@
 
 use std::collections::HashSet;
 
+use crate::inspect::{fk_lines, needs_qualifier, table_label};
 use schemaic_core::ddl::Target;
 use schemaic_core::intel::SqlDialect;
 use schemaic_core::model::ResultSet;
@@ -1217,7 +1218,10 @@ pub fn tools_list(
             "name": "search_objects",
             "description": "Find tables and views by part of their name, case-insensitively, \
                             across every database list_schema shows. With `database`: that one \
-                            database, and its column names too, printed as `table.column`.",
+                            database in full — its routines' and events' names, its column \
+                            names (printed as `table.column`), and then the definitions of its \
+                            views, routines, events and triggers that contain the text (three \
+                            characters or more), each with the matching line.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1228,7 +1232,8 @@ pub fn tools_list(
                     },
                     "database": {
                         "type": "string",
-                        "description": "Search only this database, and its columns as well."
+                        "description": "Search only this database, and its columns and \
+                                        definitions as well."
                     }
                 },
                 "required": ["query"]
@@ -2489,10 +2494,11 @@ async fn overview(
 }
 
 /// `search_objects` — table and view names containing `query`, across every
-/// listed database, or in `database` alone with its column names as well.
+/// listed database, or in `database` alone with its column names and
+/// definition bodies as well.
 ///
 /// One database is read in full ([`Db::fetch_schema`]) because that is where
-/// the column names are; the whole server only as names, for the reason the
+/// the columns and bodies are; the whole server only as names, for the reason the
 /// overview gives — introspecting every column of every database for a name
 /// search is the whole catalogue for an answer that mostly doesn't use it.
 async fn search_objects(
@@ -2504,11 +2510,9 @@ async fn search_objects(
 ) -> (String, bool) {
     let (dbs, columns) = match database {
         Some(name) => {
-            let token = CancellationToken::new();
-            let schema = match with_deadline(db.fetch_schema(name, token.clone()), token).await {
-                Some(r) => r.map_err(|e| e.to_string()),
-                None => Err("timed out (30s) and was cancelled".to_string()),
-            };
+            let schema = crate::inspect::read_schema(db, name, QUERY_TIMEOUT)
+                .await
+                .map_err(|e| lookup_words(&e));
             (vec![(name.to_string(), schema)], true)
         }
         None => match overview(db, hidden, default_db).await {
@@ -2519,63 +2523,45 @@ async fn search_objects(
     (format_search_hits(query, &dbs, columns), false)
 }
 
-/// The hits of a name search over `dbs`: per database, the tables and views
-/// whose name contains `query` — matched by `schema::object_name_matches`, the
-/// predicate every schema-search surface in the app uses — then, with
-/// `columns`, the matching columns as `table.column`. At most
-/// [`MCP_ROW_CAP`] hits, and says when it stopped. Pure.
+/// The hits of a search over `dbs`, laid out for the model: per database, the
+/// tables and views whose name contains `query` — then, with `columns` (one
+/// database read in full), the routines' and events' names, the matching
+/// columns as `table.column`, and the definitions that contain it. The search
+/// itself is [`crate::inspect::search`], which `schemaic search` runs too. At
+/// most [`MCP_ROW_CAP`] hits, and says when it stopped. Pure.
 fn format_search_hits(
     query: &str,
     dbs: &[(String, Result<DbSchema, String>)],
     columns: bool,
 ) -> String {
-    let needle = query.to_lowercase();
-    let hit = |name: &str| schemaic_core::schema::object_name_matches(name, &needle);
+    let found = crate::inspect::search(query, dbs, columns, MCP_ROW_CAP);
     let mut out = String::new();
-    let mut n = 0usize;
-    let mut capped = false;
-    'dbs: for (name, schema) in dbs {
-        let s = match schema {
-            Ok(s) => s,
+    for d in &found.dbs {
+        let hits = match &d.hits {
+            Ok(h) => h,
             Err(e) => {
-                out.push_str(&format!("## {name} (error: {e})\n"));
+                out.push_str(&format!("## {} (error: {e})\n", d.database));
                 continue;
             }
         };
-        let qualify = needs_qualifier(s);
-        let objects = s.tables.iter().filter(|t| hit(&t.name)).map(|t| {
-            let view = if t.is_view { " (view)" } else { "" };
-            format!("{}{view}", table_label(t, qualify))
-        });
-        let cols = s.tables.iter().filter(|_| columns).flat_map(|t| {
-            t.columns
-                .iter()
-                .filter(|c| hit(&c.name))
-                .map(move |c| format!("{}.{}", table_label(t, qualify), c.name))
-        });
-        let mut lines = objects.chain(cols).peekable();
-        if lines.peek().is_none() {
+        if hits.is_empty() {
             continue;
         }
-        out.push_str(&format!("## {name}\n"));
-        for line in lines {
-            if n == MCP_ROW_CAP {
-                capped = true;
-                break 'dbs;
-            }
-            out.push_str(&format!("- {line}\n"));
-            n += 1;
+        out.push_str(&format!("## {}\n", d.database));
+        for h in hits {
+            out.push_str(&format!("- {}\n", search_line(h)));
         }
     }
+    let (n, capped) = (found.total, found.capped);
     if n == 0 {
         let what = if columns {
-            "table, view or column"
+            "name, column or definition"
         } else {
-            "table or view"
+            "table or view name"
         };
         let k = dbs.len();
         let plural = if k == 1 { "database" } else { "databases" };
-        return format!("No {what} name contains \"{query}\" (searched {k} {plural}).\n{out}");
+        return format!("No {what} contains \"{query}\" (searched {k} {plural}).\n{out}");
     }
     let plural = if n == 1 { "match" } else { "matches" };
     if capped {
@@ -2584,6 +2570,21 @@ fn format_search_hits(
         out.push_str(&format!("({n} {plural})\n"));
     }
     out
+}
+
+/// One hit as `search_objects` lists it: a table bare, anything else with its
+/// kind, a definition hit with the line it was found on.
+fn search_line(h: &crate::inspect::Hit) -> String {
+    use crate::inspect::Tier;
+    match (h.tier, h.kind) {
+        (Tier::Name, "table") | (Tier::Column, _) => h.name.clone(),
+        (Tier::Name, kind) => format!("{} ({kind})", h.name),
+        (Tier::Body, kind) => format!(
+            "{} ({kind} definition): {}",
+            h.name,
+            h.snippet.as_deref().unwrap_or("")
+        ),
+    }
 }
 
 /// The server overview: one heading per database, its tables listed by name.
@@ -2720,15 +2721,7 @@ fn format_table_detail(
     dialect: schemaic_core::intel::SqlDialect,
     qualify: bool,
 ) -> String {
-    let mut out = format!("{}\n", t.create_ddl(dialect));
-    let fks = fk_lines(t, qualify);
-    if !fks.is_empty() {
-        out.push_str("\nForeign keys:\n");
-        for line in fks {
-            out.push_str(&format!("- {}\n", line.trim_start_matches("FK: ")));
-        }
-    }
-    out
+    crate::inspect::ddl_text(&crate::inspect::table_ddl(t, dialect, qualify))
 }
 
 /// The heading above a table's detail: a name the connection's dialect can
@@ -2753,64 +2746,39 @@ fn format_table_heading(
     }
 }
 
-/// A table's FK edges as `FK: col -> other.col` (or, for a composite key,
-/// `FK: (a, b) -> other(x, y)`). ASCII arrows — the result is read by a model,
-/// not rendered in the UI.
-fn fk_lines(t: &TableInfo, qualify: bool) -> Vec<String> {
-    t.foreign_keys
-        .iter()
-        .map(|fk| {
-            let target = namespaced(fk.ref_schema.as_deref(), &fk.ref_table, qualify);
-            if fk.columns.len() == 1 && fk.ref_columns.len() == 1 {
-                format!("FK: {} -> {target}.{}", fk.columns[0], fk.ref_columns[0])
-            } else {
-                format!(
-                    "FK: ({}) -> {target}({})",
-                    fk.columns.join(", "),
-                    fk.ref_columns.join(", ")
-                )
-            }
-        })
-        .collect()
-}
-
-/// Resolve the name `describe_table` was given against the database's tables.
-///
-/// Every form the listings can print has to round-trip: `display_name`'s output
-/// (`sales.orders`, or a bare name in `public`/MySQL), and — since a
-/// multi-schema listing spells out `public.` — an explicitly qualified name that
-/// `display_name` would never produce.
-fn find_described<'a>(schema: &'a DbSchema, table: &str) -> Option<&'a TableInfo> {
-    schema
-        .find_by_display(table)
-        .or_else(|| {
-            let (ns, name) = table.split_once('.')?;
-            schema.find_table(Some(ns), name)
-        })
-        .or_else(|| schema.find_table(None, table))
-}
-
-/// Does this database need its namespaces spelled out? True once more than one
-/// is present — the same rule the schema tree uses to grow a namespace level.
-/// `schemas()` is empty on MySQL, so those always render bare.
-fn needs_qualifier(schema: &DbSchema) -> bool {
-    schema.schemas().len() > 1
-}
-
-/// A table's name as the assistant should write it.
-fn table_label(t: &TableInfo, qualify: bool) -> String {
-    namespaced(t.schema.as_deref(), &t.name, qualify)
-}
-
-/// `schema.table` when the database has several namespaces, else
-/// [`schemaic_core::schema::display_name`]'s rule (bare in `public`, qualified
-/// elsewhere). Spelling out
-/// `public.` matters only when something else could be meant.
-fn namespaced(schema: Option<&str>, table: &str, qualify: bool) -> String {
-    match schema {
-        Some(s) if qualify => format!("{s}.{table}"),
-        _ => schemaic_core::schema::display_name(schema, table),
+/// A [`crate::inspect::Lookup`] failure in the words a tool result uses.
+fn lookup_words(e: &crate::inspect::Lookup) -> String {
+    match e {
+        crate::inspect::Lookup::Failed(e) => e.clone(),
+        crate::inspect::Lookup::TimedOut(d) => {
+            format!("timed out ({}s) and was cancelled", d.as_secs())
+        }
+        crate::inspect::Lookup::NotFound => "not found".to_string(),
     }
+}
+
+/// [`crate::inspect::describe_lookup`] under the server's deadline, with each
+/// failure worded as `describe_table` and `sample_rows` have always worded it.
+async fn lookup_table(
+    db: &Db,
+    database: &str,
+    table: &str,
+) -> Result<crate::inspect::Described, Answer> {
+    use crate::inspect::Lookup;
+    crate::inspect::describe_lookup(db, database, table, QUERY_TIMEOUT)
+        .await
+        .map_err(|e| {
+            let text = match e {
+                Lookup::NotFound => format!(
+                    "Table {table} not found in {database}. Call list_schema to see what exists."
+                ),
+                Lookup::Failed(e) => format!("Error reading schema for {database}: {e}"),
+                Lookup::TimedOut(_) => {
+                    format!("Reading the schema for {database} timed out (30s) and was cancelled.")
+                }
+            };
+            (text, true).into()
+        })
 }
 
 /// Number of sample rows `describe_table` returns — enough to show the shape of
@@ -2833,28 +2801,13 @@ async fn describe_table(
         )
             .into();
     };
-    let token = CancellationToken::new();
-    let schema = match with_deadline(db.fetch_schema(database, token.clone()), token).await {
-        Some(Ok(s)) => s,
-        Some(Err(e)) => return (format!("Error reading schema for {database}: {e}"), true).into(),
-        None => {
-            return (
-                format!("Reading the schema for {database} timed out (30s) and was cancelled."),
-                true,
-            )
-                .into();
-        }
+    let found = match lookup_table(db, database, table).await {
+        Ok(f) => f,
+        Err(answer) => return answer,
     };
-    let Some(info) = find_described(&schema, table) else {
-        return (
-            format!("Table {table} not found in {database}. Call list_schema to see what exists."),
-            true,
-        )
-            .into();
-    };
-
+    let info = found.table();
     let dialect = dialect_of(db);
-    let qualify = needs_qualifier(&schema);
+    let qualify = found.qualify();
     let mut out = format_table_heading(database, info, dialect, qualify);
     out.push_str(&format_table_detail(info, dialect, qualify));
 
@@ -2927,7 +2880,8 @@ async fn sample(db: &Db, database: &str, info: &TableInfo, n: usize) -> Result<R
 
 /// `sample_rows`' row count when the call names none — a screenful, more
 /// than `describe_table`'s glimpse.
-const SAMPLE_ROWS_DEFAULT: usize = 10;
+/// `schemaic sample`'s own default, read from where it is defined.
+const SAMPLE_ROWS_DEFAULT: usize = crate::args::SAMPLE_LIMIT;
 
 /// The most `sample_rows` returns. A sample shows what values look like;
 /// past this the model wants a query, and `run_query` is there.
@@ -2965,26 +2919,11 @@ async fn sample_rows(
         )
             .into();
     };
-    let token = CancellationToken::new();
-    let schema = match with_deadline(db.fetch_schema(database, token.clone()), token).await {
-        Some(Ok(s)) => s,
-        Some(Err(e)) => return (format!("Error reading schema for {database}: {e}"), true).into(),
-        None => {
-            return (
-                format!("Reading the schema for {database} timed out (30s) and was cancelled."),
-                true,
-            )
-                .into();
-        }
+    let found = match lookup_table(db, database, table).await {
+        Ok(f) => f,
+        Err(answer) => return answer,
     };
-    let Some(info) = find_described(&schema, table) else {
-        return (
-            format!("Table {table} not found in {database}. Call list_schema to see what exists."),
-            true,
-        )
-            .into();
-    };
-    match sample(db, database, info, n).await {
+    match sample(db, database, found.table(), n).await {
         Ok(rs) => Answer::with_rows(format_table(&rs), rs.row_count()),
         Err(e) => (format!("Could not read {table}: {e}"), true).into(),
     }
@@ -3149,11 +3088,11 @@ async fn propose_change(
 mod tests {
     use super::{
         HashSet, Host, MCP_ROW_CAP, McpTool, NO_DATA_ACCESS, NO_DATA_ACCESS_STANDALONE, NO_PANEL,
-        SUPPORTED_PROTOCOLS, dialect_of, find_described, format_database_list,
-        format_database_schema, format_search_hits, format_table, format_table_detail,
-        format_table_heading, listed_databases, negotiate_protocol, proposal_from_args,
-        refusal_for,
+        SUPPORTED_PROTOCOLS, dialect_of, format_database_list, format_database_schema,
+        format_search_hits, format_table, format_table_detail, format_table_heading,
+        listed_databases, negotiate_protocol, proposal_from_args, refusal_for,
     };
+    use crate::inspect::find_described;
 
     /// **A read that finishes in time comes back whole**, and the clock is not
     /// consulted for it — a deadline that answered `None` for a fast query would
@@ -5034,6 +4973,35 @@ mod tests {
         assert!(
             !format_search_hits("customer", &dbs, false).contains("customer_id"),
             "columns only when they were read"
+        );
+    }
+
+    /// One database read in full is searched to its definitions too, after
+    /// the names and the columns, each body hit with the line it was on.
+    #[test]
+    fn a_search_of_one_database_reaches_definition_bodies() {
+        let view = TableInfo {
+            name: "v_recent".to_string(),
+            is_view: true,
+            view_definition: Some("SELECT id FROM shipments WHERE late".to_string()),
+            ..Default::default()
+        };
+        let dbs = vec![(
+            "shop".to_string(),
+            Ok(DbSchema {
+                tables: vec![tbl("shipments", vec![]), view],
+                ..Default::default()
+            }),
+        )];
+        let out = format_search_hits("shipments", &dbs, true);
+        let name = out.find("- shipments\n").expect("the table");
+        let body = out
+            .find("- v_recent (view definition): SELECT id FROM shipments WHERE late\n")
+            .expect("the view's body");
+        assert!(name < body, "{out}");
+        assert!(
+            !format_search_hits("shipments", &dbs, false).contains("v_recent"),
+            "bodies only when the database was read in full"
         );
     }
 

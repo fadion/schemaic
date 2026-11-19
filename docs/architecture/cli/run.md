@@ -3,7 +3,7 @@
 `cli/run.rs` — dispatch, and the module that owns the output contract. **stdout is data; stderr
 is everything else** — no banners, no warnings, no progress — which is what makes `--format=json`
 safe to parse and `--format=csv` safe to redirect. The other half is `Exit`, and it has **seven**
-outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` table that is not there, and a performance read the server cannot answer — below), 3 a guard
+outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` or `sample` table that is not there, and a performance read the server cannot answer — below), 3 a guard
 refusal, 4 a server or connection failure, 5 a **write** whose deadline passed after it was
 sent, 6 a read `--limit` cut short, under `query --fail-on-cap` only, 7 an `import` whose file
 the check refused, nothing written (`Exit::Rejected`). A new outcome gets a new
@@ -204,7 +204,8 @@ flags are judged next, still before the file is read**: `command.output_args()` 
 `OutputArgs::output`, and a pair that does not go together — `--no-header` with a format that
 has no header — is a `warn` and `Exit::Usage` before anything is read, the way clap's own
 refusals are. The resolved
-`Output` is what `list`, `databases`, `ping`, `tables`, `describe`, `statements`, `indexes`,
+`Output` is what `list`, `databases`, `ping`, `tables`, `describe`, `sample`, `search`,
+`statements`, `indexes`,
 `sizes`, `locks`, `run_query`, `run_explain`,
 `run_exec` and `emit_rows` take in place of
 a `Format`. No test pins that order; it is the code's.
@@ -238,6 +239,39 @@ nothing dialled. `tables` prints its rows and the truncation warning as `query` 
 table meets (SQLite's compile-time column ceiling is 32 767), and **zero rows is "no table or
 view named 'x' in <db>", exit 2** — the command named something that is not there, as a
 connection that is not there is.
+**`describe --ddl`, `sample` and `search` read through `inspect.rs`, the lookup and the search the
+MCP tools make** (`cli/inspect.md`). `describe --ddl` refuses `--format csv` first, before a
+connection is selected — a `CREATE` statement has no place in a CSV — then runs `describe` as
+above and, with the column rows in hand, resolves the table again through this file's
+`lookup_table`: `select_conn`, `perf_database` (no database is its `warn`, the `Refused` hint and
+exit 2), `connect`, then `inspect::describe_lookup` under `--timeout`. **The two halves name the
+table differently**: the rows come from `catalog.rs`'s SQL, which reads the name as a query would,
+and the DDL from the catalogue through `find_described`, which wants it as `tables` lists it — the
+flag's help says so. And it dials twice, `run_catalog`'s handle and tunnel being dropped when it
+returns. A name the catalogue does not have is exit 2 with a `hint:` to name it as `tables` lists
+it; a read that failed or ran out of time is `schema_read_failed`'s line and exit 4.
+`describe_ddl_exit` prints table and vertical as the rows and then `inspect::ddl_text` after a
+blank line, and json and jsonl as one object, `inspect::ddl_json`, pretty or on one line.
+**`sample <table>` is the MCP `sample_rows` read on `query`'s path.** `lookup_table` hands back a
+`FoundTable` that holds the open `Db` and its tunnel, so the rows are read over the handle the
+table was found on rather than a second dial; the statement is `filter::table_query` with
+`BrowseKey::None` at `--limit`, and it goes through `query::read_only_query` — the text gate, a
+sealed handle, `Enforce::ReadOnly` — where the tool's `sample` reads under `Enforce::Generated`.
+Two things follow from that difference. The gate is asked after the connect and the catalogue
+read, not before as `run_catalog` asks it of its canned statements, because the statement cannot
+be built until the table is found: a refusal of it would be this crate's bug, but it would be an
+exit 3 after a login. And `ReadOnly` refuses the PostgreSQL path that shadows a builtin, which is
+why `mcp.rs`'s `sample` left it (`cli/mcp.md`), so on such a database `schemaic sample` is refused
+where `sample_rows` answers. Its failures are `run_query`'s, through `exit_for_no_rows`.
+**`search <text>` is `search_objects` with a `database`, as rows.** `select_conn`, `perf_database`
+— the search reads one database in full, and none is exit 2 — then a blank text refused, exit 2,
+then `connect`, `inspect::read_schema` under `--timeout` (a failure `schema_read_failed`'s exit
+4), and `inspect::search` over that one catalogue with `full` set and `--limit` as its cap,
+printed through `inspect::search_result` and `emit_rows`. **Nothing found is an answer**: exit 0,
+an empty result on stdout and "nothing in <db> contains …" on stderr. A capped search says on
+stderr that it stopped at `--limit`, and a term shorter than `body_search::MIN_TERM_CHARS` gets a
+`hint:` that definitions are searched only from three characters. No text gate is asked and no
+`Enforce` session opened, for `dump`'s reason: what reaches the server is a catalogue read.
 **`statements`, `indexes`, `sizes` and `locks` are the MCP performance tools' reads as rows** —
 the same `Db` methods, ranked by the same `core::workload` functions and built into the same
 `cli/perf.rs` tables, so a script, an agent and the app's *Performance* view are told one thing of

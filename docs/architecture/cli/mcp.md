@@ -295,7 +295,9 @@ nothing to a `SELECT *` no gate read — on it, a database with an ordinary
 `public.round(double precision, integer)` had no samples to give. It is one function, `sample(db, database,
 info, n)`, shared by `describe_table`'s five rows and `sample_rows`' whole answer; `Err` is
 the reason, which
-`describe_table` words as "(unavailable: …)" and `sample_rows` returns as its error.
+`describe_table` words as "(unavailable: …)" and `sample_rows` returns as its error. `schemaic
+sample` reads the same rows on `query`'s path instead, under `ReadOnly` (`cli/run.md`), so the
+two differ on exactly the shadowed-builtin database above.
 **A read with nothing to cancel needs the other wrapper, and `with_deadline` over one is not a
 deadline at all.** `list_schema`'s per-database table-list loop calls `fetch_table_list`, which
 takes no `CancellationToken` on any of the three engines — it is a name listing, not the full
@@ -326,7 +328,10 @@ a floor is exactly the edit this gate exists to make someone justify: the read i
 by `deadline::with_deadline`, and `deadline.rs` carries
 `no_database_read_in_this_crate_is_awaited_without_a_deadline` — the same gate over there,
 following the read into a crate nothing had been watching. Lower it again only for that reason,
-and only after checking the read still has a gate wherever it went. It scans the whole
+and only after checking the read still has a gate wherever it went. **Three more moved without
+the floor noticing**: the `fetch_schema` behind `describe_table`, `sample_rows` and
+`search_objects` with a `database` is `inspect::read_schema` now, wrapped, in a file
+`deadline.rs`'s gate scans instead of this one (`cli/inspect.md`). It scans the whole
 call rather than one line: the wrapper is the call this read is an argument to, rustfmt breaks two
 of the wrapped reads across lines, and a line-oriented scan would report both as offenders and,
 worse, a broken *unwrapped* one as clean.
@@ -463,17 +468,25 @@ read.** `query` is required and trimmed, and an empty one is refused ("search_ob
 default_db)` — `list_schema`'s overview fetch, factored out so both tools share it, its deadlines
 and their comments moving with it — so it searches exactly the databases that overview lists, the
 hidden set applying, and only their table and view names. With `database` it reads that one in
-full (`fetch_schema` under `with_deadline`) and matches its column names too, printed
-`table.column` after the object hits: names, then objects, then columns, Find-Anywhere's order.
-Only the one database is read in full because that is where the columns are; doing it for the
-whole server is the catalogue of every database for an answer that mostly does not use it, the
-overview's own reason for listing names. Every comparison is `schema::object_name_matches` over
-the lowercased needle — the one predicate every schema-search surface uses, an invariant below —
-and the pure `format_search_hits` prints a `## name` heading per database with hits, `- hit`
-lines qualified by `table_label` and views marked `(view)`, a database that failed as
-`## name (error: …)`, and a footer of `(N matches)`, or `(N+ matches, capped)` once
-`MCP_ROW_CAP` is reached. Finding nothing says what was searched for and over how many databases
-— "No table or view name contains …", "table, view or column" when columns were searched. **It is a schema tool and not a data one**:
+full (`inspect::read_schema` — `fetch_schema` under `deadline::with_deadline` at `QUERY_TIMEOUT`)
+and searches it further: its routines' and events' names after the tables' and views', then its
+column names, printed `table.column`, then **the definitions** of its views, routines, events and
+triggers that contain the text, for three characters or more, each printed with its kind and the
+matching line (`- v_recent (view definition): SELECT …`) — Find-Anywhere's order, names, columns,
+bodies. The tool's description says all of it. Only the one database is read in full because that
+is where the columns and bodies are; doing it for the whole server is the catalogue of every
+database for an answer that mostly does not use it, the overview's own reason for listing names.
+**The search is not this file's**: the pure `format_search_hits` asks `inspect::search` with
+`MCP_ROW_CAP` as its cap — the same function `schemaic search` runs (`cli/inspect.md` has the
+tiers, the cap and why routines' names sit in the name tier) — and only lays the answer out. Every
+name comparison is `schema::object_name_matches` over the lowercased needle, the one predicate
+every schema-search surface uses, an invariant below. It prints a `## name` heading per database
+with hits, `- hit` lines qualified by `table_label`, a table bare and anything else with its kind
+— `(view)`, `(function)`, `(event)` — a database that failed as `## name (error: …)`, and a footer
+of `(N matches)`, or `(N+ matches, capped)` once the cap is reached. Finding nothing says what was
+searched for and over how many databases — "No table or view name contains …", "name, column or
+definition" when one database was read in full
+(`a_search_of_one_database_reaches_definition_bodies`). **It is a schema tool and not a data one**:
 `reads_schema` is `true`, because a name search is the existence oracle `propose_table_change`'s
 `false` turned out to be, asked on purpose — so *Schema context: None* withholds it and
 `NO_SCHEMA_ACCESS` names it — while `reads_row_data` is `false`, so it is offered at every data
@@ -494,9 +507,11 @@ databases)` count, and a pointer to `list_schema` with `{"database": …}` for o
 *Schema context: None* withholds it and `NO_SCHEMA_ACCESS` names it, while every data level
 offers it.
 **`sample_rows {table, limit?, database?}` reads a table's rows without the model writing the
-query.** The table is resolved as `describe_table` resolves it — `fetch_schema` under
-`with_deadline`, then `find_described`, an unknown name answering "Table … not found" with a
-pointer to `list_schema` — and read through `sample` (above): `filter::table_query` with
+query.** The table is resolved as `describe_table` resolves it — `lookup_table`, a thin wrapper
+over `inspect::describe_lookup` (`fetch_schema` under `deadline::with_deadline` at
+`QUERY_TIMEOUT`, then `find_described`; `cli/inspect.md`) that keeps the two tools' old wording, an
+unknown name answering "Table … not found" with a pointer to `list_schema` — and read through
+`sample` (above): `filter::table_query` with
 `BrowseKey::None`, so unordered, and the tool's description says the rows are a sample and not
 the top of anything, pointing at `run_query` for a filter or an order. A failed read is an
 error, "Could not read t: …", where `describe_table` degrades the same failure to a line.

@@ -109,6 +109,8 @@ SCHEMAIC_PASSWORD="$DB_PASSWORD" schemaic query "SELECT 1" --url "mysql://app@db
 | `ping`       | Logs in and runs `SELECT 1`, to check a connection answers                   |
 | `tables`     | The tables and views in a database                                           |
 | `describe`   | One table's or view's columns: type, nullability, default and key            |
+| `sample`     | A table's first rows                                                         |
+| `search`     | The objects in a database whose name, column or definition contains some text |
 | `statements` | The statements the server spent most time on                                 |
 | `indexes`    | A database's unused, duplicate and redundant indexes                         |
 | `sizes`      | A database's largest tables or indexes                                       |
@@ -157,8 +159,9 @@ to stderr, so stdout is always safe to pipe or parse. `--format` picks the shape
 
 ## In this section
 
-- [Reading and exporting](reading.md) — `query`, `explain`, `export`, `dump` and `compare`, and
-  `statements`, `indexes`, `sizes` and `locks` for a slow server.
+- [Reading and exporting](reading.md) — `query`, `explain`, `export`, `dump` and `compare`;
+  `describe`, `sample` and `search` for finding your way around; and `statements`, `indexes`,
+  `sizes` and `locks` for a slow server.
 - [Running writes](exec.md) — `exec`, the questions it asks first, and running a whole script.
 - [Importing a file](import.md) — `import`, loading a CSV, JSON or Excel file into a table.
 - [MCP server](mcp.md) — hand a connection to an AI agent in your editor or desktop app.

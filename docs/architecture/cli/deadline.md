@@ -49,7 +49,11 @@ this crate did not merge them: that one wraps a read none of the subcommands mak
 (`fetch_schema`), at the server's fixed `QUERY_TIMEOUT` rather than a `--timeout`, and the
 tokenless ones there (`fetch_databases`, `fetch_table_list`) go through
 `with_deadline_abandoning` beside it. It does share the bound: its wait after the cancel is
-`UNWIND_GRACE` too, for the same still-connecting driver.
+`UNWIND_GRACE` too, for the same still-connecting driver. Three of the server's `fetch_schema`
+reads now come here all the same — `describe_table`'s, `sample_rows`' and `search_objects`' with a
+`database`, through `inspect::read_schema`, which `schemaic describe --ddl`, `sample` and `search`
+share (`cli/inspect.md`); `index_health`, `list_schema` and `propose_table_change` keep `mcp.rs`'s, and
+`compare_schemas` its `with_deadline_for`.
 **`schemaic databases` is one of the callers here whose token is not the future's.**
 `fetch_databases` takes none, so `run.rs` hands `with_deadline` a fresh one and the cancel
 reaches nothing — the case the paragraph above warns about. It is wrapped anyway because this

@@ -236,6 +236,9 @@ mod tests {
             ("query.rs", include_str!("query.rs")),
             ("exec.rs", include_str!("exec.rs")),
             ("run.rs", include_str!("run.rs")),
+            // Three of the MCP server's catalogue reads moved here, out of
+            // `mcp_deadline_gate`'s file — the move this gate exists to follow.
+            ("inspect.rs", include_str!("inspect.rs")),
         ];
         let mut checked = 0usize;
         let mut offenders = Vec::new();

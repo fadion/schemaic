@@ -337,13 +337,49 @@ async fn dispatch(command: Command) -> Exit {
             table,
             target,
             output: _,
+            ddl,
             timeout,
         } => {
             describe(
                 &file.connections,
                 &target,
                 &table,
+                ddl,
                 out,
+                Duration::from_secs(timeout),
+            )
+            .await
+        }
+        Command::Sample {
+            table,
+            target,
+            output: _,
+            limit,
+            timeout,
+        } => {
+            sample(
+                &file.connections,
+                &target,
+                &table,
+                out,
+                limit,
+                Duration::from_secs(timeout),
+            )
+            .await
+        }
+        Command::Search {
+            text,
+            target,
+            output: _,
+            limit,
+            timeout,
+        } => {
+            search(
+                &file.connections,
+                &target,
+                &text,
+                out,
+                limit,
                 Duration::from_secs(timeout),
             )
             .await
@@ -2193,9 +2229,17 @@ async fn describe(
     conns: &[Connection],
     target: &Target,
     table: &str,
+    ddl: bool,
     out: Output,
     timeout: Duration,
 ) -> Exit {
+    // Before anything is read: a statement has no place in a CSV.
+    if ddl && out.format == Format::Csv {
+        warn(
+            "--ddl adds a CREATE statement, which CSV cannot hold; use table, vertical, json or jsonl",
+        );
+        return Exit::Usage;
+    }
     let sql = |d, db: Option<&str>| catalog::describe_sql(d, db, table);
     let rs = match run_catalog(conns, target, "describe", sql, DESCRIBE_CAP, timeout).await {
         Ok(rs) => rs,
@@ -2210,7 +2254,200 @@ async fn describe(
         warn(&format!("no table or view named '{table}'{place}"));
         return Exit::Usage;
     }
+    if !ddl {
+        return emit_rows(&rs, out).err().unwrap_or(Exit::Ok);
+    }
+    let found = match lookup_table(conns, target, table, "describe --ddl", timeout).await {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let parts = crate::inspect::table_ddl(
+        found.described.table(),
+        found.dialect,
+        found.described.qualify(),
+    );
+    describe_ddl_exit(&rs, &parts, out)
+}
+
+/// Print `describe --ddl`'s answer: the column rows, then the statement and
+/// the keys — as text under the rows, or as one JSON object.
+fn describe_ddl_exit(rs: &ResultSet, parts: &crate::inspect::TableDdl, out: Output) -> Exit {
+    match out.format {
+        Format::Json | Format::Jsonl => {
+            let columns = format::render_rows(rs, Format::Json);
+            let columns = serde_json::from_str(&columns).unwrap_or(serde_json::Value::Null);
+            let object = crate::inspect::ddl_json(columns, parts);
+            let text = if out.format == Format::Json {
+                serde_json::to_string_pretty(&object)
+            } else {
+                serde_json::to_string(&object)
+            }
+            .unwrap_or_default();
+            emit_stdout(&format!("{text}\n")).err().unwrap_or(Exit::Ok)
+        }
+        Format::Table | Format::Vertical | Format::Csv => {
+            if let Err(exit) = emit_rows(rs, out) {
+                return exit;
+            }
+            emit_stdout(&format!("\n{}", crate::inspect::ddl_text(parts)))
+                .err()
+                .unwrap_or(Exit::Ok)
+        }
+    }
+}
+
+/// A table [`lookup_table`] found, with the open handle it was found on so the
+/// caller reads from the same connection setup rather than dialling again.
+struct FoundTable {
+    described: crate::inspect::Described,
+    database: String,
+    dialect: schemaic_core::intel::SqlDialect,
+    db: schemaic_db::Db,
+    _tunnel: Option<schemaic_db::ssh::TunnelHandle>,
+}
+
+/// Resolve `table` in the target's database by [`crate::inspect::describe_lookup`],
+/// the read `describe_table` and `sample_rows` make — or the exit already
+/// explained on stderr. `what` names the command in the no-database warning.
+async fn lookup_table(
+    conns: &[Connection],
+    target: &Target,
+    table: &str,
+    what: &str,
+    timeout: Duration,
+) -> Result<FoundTable, Exit> {
+    let conn = select_conn(conns, &target.conn)?;
+    let conn = &*conn;
+    let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
+    let database = perf_database(target, conn, what)?;
+    let (db, tunnel) = connect(conn, &target.conn, timeout).await?;
+    match crate::inspect::describe_lookup(&db, &database, table, timeout).await {
+        Ok(described) => Ok(FoundTable {
+            described,
+            database,
+            dialect,
+            db,
+            _tunnel: tunnel,
+        }),
+        Err(crate::inspect::Lookup::NotFound) => {
+            warn(&format!("no table or view named '{table}' in {database}"));
+            hint(
+                "name it as `schemaic tables` lists it — `sales.orders` outside the default schema",
+            );
+            Err(Exit::Usage)
+        }
+        Err(e) => Err(schema_read_failed(&database, &e)),
+    }
+}
+
+/// Say why `database`'s catalogue could not be read, and exit 4: the server
+/// or the connection failed, or the read ran out of time.
+fn schema_read_failed(database: &str, e: &crate::inspect::Lookup) -> Exit {
+    match e {
+        crate::inspect::Lookup::TimedOut(d) => warn(&format!(
+            "reading the schema of {database} exceeded {}s",
+            d.as_secs().max(1)
+        )),
+        crate::inspect::Lookup::Failed(e) => {
+            warn(&format!("reading the schema of {database} failed: {e}"))
+        }
+        crate::inspect::Lookup::NotFound => {
+            warn(&format!("reading the schema of {database} found nothing"))
+        }
+    }
+    Exit::Failed
+}
+
+/// `schemaic sample <table>` — the MCP `sample_rows` tool's read: the table
+/// resolved as `describe --ddl` resolves it, then its first rows through
+/// [`query::read_only_query`] on a sealed handle, the path `query` takes. The
+/// statement is [`schemaic_core::filter::table_query`]'s, the grid's own,
+/// quoted for the engine — never one sent past the gate.
+async fn sample(
+    conns: &[Connection],
+    target: &Target,
+    table: &str,
+    out: Output,
+    limit: usize,
+    timeout: Duration,
+) -> Exit {
+    let found = match lookup_table(conns, target, table, "sample", timeout).await {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let info = found.described.table();
+    let sql = schemaic_core::filter::table_query(
+        found.dialect,
+        &found.database,
+        info.schema.as_deref(),
+        &info.name,
+        schemaic_core::filter::BrowseKey::None,
+        schemaic_core::filter::Order::Asc,
+        limit,
+    );
+    let read = query::read_only_query(&found.db, Some(&found.database), &sql, limit, timeout);
+    let rs = match read.await {
+        Ok(rs) => rs,
+        Err(e) => {
+            warn(&e.message());
+            return exit_for_no_rows(&e);
+        }
+    };
     emit_rows(&rs, out).err().unwrap_or(Exit::Ok)
+}
+
+/// `schemaic search <text>` — the MCP `search_objects` tool's search
+/// ([`crate::inspect::search`]) over the target's database read in full: names,
+/// then columns, then definition bodies. Finding nothing is an answer, exit 0,
+/// said on stderr.
+async fn search(
+    conns: &[Connection],
+    target: &Target,
+    text: &str,
+    out: Output,
+    limit: usize,
+    timeout: Duration,
+) -> Exit {
+    let conn = match select_conn(conns, &target.conn) {
+        Ok(c) => c,
+        Err(exit) => return exit,
+    };
+    let conn = &*conn;
+    let database = match perf_database(target, conn, "search") {
+        Ok(d) => d,
+        Err(exit) => return exit,
+    };
+    if text.trim().is_empty() {
+        warn("search for what? The text is empty");
+        return Exit::Usage;
+    }
+    let (db, _tunnel) = match connect(conn, &target.conn, timeout).await {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let schema = match crate::inspect::read_schema(&db, &database, timeout).await {
+        Ok(s) => s,
+        Err(e) => return schema_read_failed(&database, &e),
+    };
+    let found = crate::inspect::search(text, &[(database.clone(), Ok(schema))], true, limit);
+    if let Err(exit) = emit_rows(&crate::inspect::search_result(&found), out) {
+        return exit;
+    }
+    if found.total == 0 {
+        warn(&format!("nothing in {database} contains \"{text}\""));
+    }
+    if found.capped {
+        warn(&format!(
+            "stopped at --limit {limit}; there are more. Narrow the text or raise --limit"
+        ));
+    }
+    if !schemaic_core::body_search::searches_bodies(text) {
+        hint(&format!(
+            "definitions are searched for text of {} characters or more",
+            schemaic_core::body_search::MIN_TERM_CHARS
+        ));
+    }
+    Exit::Ok
 }
 
 /// How many missing-index suggestions `indexes --missing` asks for: the

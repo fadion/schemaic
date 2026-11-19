@@ -1,5 +1,6 @@
 //! Schemaic without a window: the headless front end behind `schemaic list`,
-//! `databases`, `ping`, `tables`, `describe`, `query`, `explain`, `export`,
+//! `databases`, `ping`, `tables`, `describe`, `sample`, `search`, `query`,
+//! `explain`, `export`,
 //! `dump`, `compare`, `exec`, `import`, `mcp` and `completions` — and
 //! the MCP server itself, which the app's `--mcp-serve` runs too.
 //!
@@ -31,6 +32,7 @@ pub mod dump;
 pub mod exec;
 pub mod format;
 pub mod import;
+pub mod inspect;
 pub mod mcp;
 pub mod perf;
 pub mod query;

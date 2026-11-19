@@ -3694,7 +3694,8 @@ fn render_ai_context(
         AiData::Full => {
             "You can inspect the live schema with the list_databases, list_schema, \
              search_objects and describe_table tools (list_databases names the databases; \
-             search_objects finds tables and columns by part of their name; describe_table \
+             search_objects finds tables and columns by part of their name, and given a \
+             database also the views, routines and triggers whose definition contains it; describe_table \
              gives one table's DDL, foreign keys, and a few sample rows), read more of a \
              table's rows with sample_rows, and run read-only queries (a single \
              SELECT/SHOW/DESCRIBE/EXPLAIN/WITH statement) with the run_query tool; the explain \

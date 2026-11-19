@@ -16,6 +16,10 @@ use crate::format::{Format, Output};
 /// whole table says so with `--limit`.
 pub const DEFAULT_LIMIT: usize = 200;
 
+/// How many rows `sample` shows unless asked for more — the MCP
+/// `sample_rows` tool's default, a screenful.
+pub const SAMPLE_LIMIT: usize = 10;
+
 /// What the top-level `--help` says after the commands: the formats and the
 /// exit codes, which a script's author needs and would otherwise have to find
 /// in the README.
@@ -126,7 +130,54 @@ pub enum Command {
         target: Target,
         #[command(flatten)]
         output: OutputArgs,
+        /// Add the CREATE statement, the indexes and the foreign keys — under
+        /// the columns for table and vertical, as fields of one object for
+        /// json and jsonl. Not with csv. With --ddl the table is named as
+        /// `schemaic tables` lists it (`sales.orders` outside the default
+        /// schema).
+        #[arg(long)]
+        ddl: bool,
         /// Seconds before the lookup is cancelled.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
+        timeout: u64,
+    },
+    /// Show a table's first rows — every column, in no particular order.
+    ///
+    /// A read like `query`'s, through the same read-only guard; the statement
+    /// is built for you, with the table's name quoted.
+    Sample {
+        /// The table or view, as `schemaic tables` lists it (`orders`, or
+        /// `sales.orders` outside the default schema).
+        table: String,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: OutputArgs,
+        /// How many rows.
+        #[arg(long, default_value_t = SAMPLE_LIMIT, value_parser = at_least_one_row())]
+        limit: usize,
+        /// Seconds before the read is cancelled.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
+        timeout: u64,
+    },
+    /// Find the objects in a database whose name, column or definition
+    /// contains some text.
+    ///
+    /// Names first — tables, views, routines and events — then column names,
+    /// then the definitions of views, routines, events and triggers (for text
+    /// of three characters or more), each with the line it was found on. Case
+    /// is ignored.
+    Search {
+        /// The text to look for.
+        text: String,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: OutputArgs,
+        /// Maximum hits to return.
+        #[arg(long, default_value_t = DEFAULT_LIMIT, value_parser = at_least_one_row())]
+        limit: usize,
+        /// Seconds before reading the catalogue is cancelled.
         #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
         timeout: u64,
     },
@@ -398,9 +449,13 @@ pub enum Command {
     ///
     /// For an MCP client to spawn, not for a terminal: the agent gets
     /// read-only tools over the connections it is given — list_databases,
-    /// list_schema, describe_table, search_objects and compare_schemas, and
-    /// run_query, explain and sample_rows when a connection's AI data access is
-    /// "Let it read data". Runs until the client closes stdin.
+    /// list_schema, describe_table, search_objects, compare_schemas,
+    /// index_health and table_sizes; and, on a connection whose AI data access
+    /// is "Let it read data", also run_query, explain, sample_rows,
+    /// top_statements and current_locks. Runs until the client closes stdin.
+    //
+    // The tool list above is checked against `McpTool` by
+    // `the_mcp_help_names_every_tool_a_standalone_server_offers`.
     Mcp {
         #[command(flatten)]
         target: McpTarget,
@@ -549,6 +604,8 @@ impl Command {
             | Command::Ping { output, .. }
             | Command::Tables { output, .. }
             | Command::Describe { output, .. }
+            | Command::Sample { output, .. }
+            | Command::Search { output, .. }
             | Command::Statements { output, .. }
             | Command::Indexes { output, .. }
             | Command::Sizes { output, .. }
@@ -949,6 +1006,8 @@ pub fn wants_cli(argv: &[String]) -> bool {
                 | "ping"
                 | "tables"
                 | "describe"
+                | "sample"
+                | "search"
                 | "statements"
                 | "indexes"
                 | "sizes"
@@ -993,6 +1052,53 @@ mod tests {
             .map(|s| s.get_name().to_string())
             .chain(["help".to_string()])
             .collect()
+    }
+
+    /// `schemaic mcp --help`'s long text, as clap renders it.
+    fn mcp_help() -> String {
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        cmd.find_subcommand_mut("mcp")
+            .expect("the mcp subcommand")
+            .render_long_help()
+            .to_string()
+    }
+
+    /// The help names every tool a standalone server can offer, and none that
+    /// only the panel can — read off [`crate::mcp::McpTool`], so a new tool
+    /// that the doc comment was not told about fails here rather than being
+    /// missing from the help, as four were.
+    #[test]
+    fn the_mcp_help_names_every_tool_a_standalone_server_offers() {
+        let help = mcp_help();
+        for tool in crate::mcp::McpTool::ALL {
+            let named = help.contains(tool.name());
+            if tool.needs_panel() {
+                assert!(!named, "`{}` is the panel's alone", tool.name());
+            } else {
+                assert!(named, "`schemaic mcp --help` must name `{}`", tool.name());
+            }
+        }
+    }
+
+    /// And it says which of them need *Let it read data*: every tool that
+    /// reads rows is named after that phrase, every other before it.
+    #[test]
+    fn the_mcp_help_puts_the_row_reading_tools_behind_the_data_level() {
+        let help = mcp_help();
+        let gate = help
+            .find("Let it read data")
+            .expect("the help names the data level");
+        for tool in crate::mcp::McpTool::ALL {
+            if tool.needs_panel() {
+                continue;
+            }
+            let at = help.find(tool.name()).expect("named");
+            if tool.reads_row_data() {
+                assert!(at > gate, "`{}` after the level", tool.name());
+            } else {
+                assert!(at < gate, "`{}` before the level", tool.name());
+            }
+        }
     }
 
     #[test]
@@ -1568,6 +1674,66 @@ mod tests {
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
         let err = parse(&["schemaic", "describe", "t", "-c", "1", "--limit", "5"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn describe_takes_ddl_and_leaves_it_off_by_default() {
+        let ddl = |args: &[&str]| match parse(args).unwrap().command {
+            Command::Describe { ddl, .. } => ddl,
+            other => panic!("expected describe, got {other:?}"),
+        };
+        assert!(!ddl(&["schemaic", "describe", "t", "-c", "1"]));
+        assert!(ddl(&["schemaic", "describe", "t", "-c", "1", "--ddl"]));
+    }
+
+    /// `sample` shows `sample_rows`' ten unless asked, and never no rows.
+    #[test]
+    fn sample_takes_a_table_and_a_limit_of_ten() {
+        let cli = parse(&[
+            "schemaic",
+            "sample",
+            "sales.orders",
+            "-c",
+            "1",
+            "-d",
+            "shop",
+        ])
+        .unwrap();
+        let Command::Sample {
+            table,
+            target,
+            limit,
+            ..
+        } = cli.command
+        else {
+            panic!("expected sample");
+        };
+        assert_eq!(table, "sales.orders");
+        assert_eq!(target.database.as_deref(), Some("shop"));
+        assert_eq!(limit, SAMPLE_LIMIT);
+        let err = parse(&["schemaic", "sample", "t", "-c", "1", "--limit", "0"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        let err = parse(&["schemaic", "sample", "-c", "1"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn search_takes_the_text_and_the_query_limit() {
+        let cli = parse(&["schemaic", "search", "cust", "-c", "1", "--format", "json"]).unwrap();
+        let Command::Search {
+            text,
+            limit,
+            output,
+            ..
+        } = cli.command
+        else {
+            panic!("expected search");
+        };
+        assert_eq!(text, "cust");
+        assert_eq!(limit, DEFAULT_LIMIT);
+        assert_eq!(output.format, Format::Json);
+        let err = parse(&["schemaic", "search", "-c", "1"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     /// `statements` ranks by total time and returns the MCP tool's twenty

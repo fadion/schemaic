@@ -1,6 +1,7 @@
 # Reading and exporting
 
-`query`, `explain` and `export` only ever read, as do
+`query`, `explain`, `export` and `sample` only ever read, as do
+[the commands for finding your way around](#finding-your-way-around-a-database) and
 [the performance commands](#looking-into-a-slow-server). `dump` and `compare` read the database's
 structure and write nothing to the server. None of them asks a question first, because there is
 nothing to say yes to.
@@ -116,6 +117,34 @@ their triggers.
 
 Nothing is run. The script goes to stdout for you to read or save, and what it drops or leaves out
 is listed on stderr. To apply it, save it and run it with [`exec --script`](exec.md#running-a-script). Both sides must be the same engine; MySQL and MariaDB count as one.
+
+## Finding your way around a database
+
+```sh
+schemaic search customer -c prod -d shop
+schemaic describe orders -c prod -d shop --ddl
+schemaic sample sales.orders -c prod -d shop --limit 20
+```
+
+Name a table as `schemaic tables` lists it: `orders`, or `sales.orders` outside the default
+schema. A table that isn't there exits 2, with a hint on how to name it.
+
+- `search` looks in one database — the `-d`, or the connection's own — for the text, ignoring
+  case. It lists names first (tables, views, routines and events), then column names, written
+  `table.column`, then the definitions of views, routines, events and triggers that contain it,
+  each with the line it was found on. Something already listed by its name isn't listed again
+  for its definition. Definitions are searched only for text of three characters or more; a
+  hint on stderr says so when yours is shorter. The columns are `kind`, `name`, `found_in`
+  (`name`, `column` or `definition`) and `snippet`. Finding nothing exits 0, with a note on
+  stderr. It stops at 200 hits unless you raise `--limit`, and warns when it does.
+- `describe --ddl` adds the table's `CREATE` statement, which carries its indexes, and its
+  foreign keys. With `table` and `vertical` they come under the columns, the keys as a
+  `Foreign keys:` list. With `json` and `jsonl` you get one object instead, with `columns`,
+  `create`, `indexes` and `foreign_keys` fields. A statement has no place in a CSV, so
+  `--format csv` with `--ddl` is refused (exit 2).
+- `sample` prints a table's first rows, every column, 10 unless you say otherwise with
+  `--limit`. The rows come in no particular order. It goes through the same
+  [read-only check](#only-reads) as `query`.
 
 ## Looking into a slow server
 
