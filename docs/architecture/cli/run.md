@@ -3,7 +3,7 @@
 `cli/run.rs` — dispatch, and the module that owns the output contract. **stdout is data; stderr
 is everything else** — no banners, no warnings, no progress — which is what makes `--format=json`
 safe to parse and `--format=csv` safe to redirect. The other half is `Exit`, and it has **seven**
-outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` or `sample` table that is not there, and a performance read the server cannot answer — below), 3 a guard
+outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` or `sample` table that is not there, `grants`' account that is not there, a performance read the server cannot answer, and `vars --status`, `users` or `grants` on an engine without the list — below), 3 a guard
 refusal, 4 a server or connection failure, 5 a **write** whose deadline passed after it was
 sent, 6 a read `--limit` cut short, under `query --fail-on-cap` only, 7 an `import` whose file
 the check refused, nothing written (`Exit::Rejected`). A new outcome gets a new
@@ -206,7 +206,7 @@ has no header — is a `warn` and `Exit::Usage` before anything is read, the way
 refusals are. The resolved
 `Output` is what `list`, `databases`, `ping`, `tables`, `describe`, `sample`, `search`,
 `statements`, `indexes`,
-`sizes`, `locks`, `run_query`, `run_explain`,
+`sizes`, `locks`, `vars`, `users`, `grants`, `run_query`, `run_explain`,
 `run_exec` and `emit_rows` take in place of
 a `Format`. No test pins that order; it is the code's.
 **`databases` lists the names `-d` takes, because a CLI user usually starts with none.** The
@@ -323,6 +323,35 @@ exit is decided in `perf.rs`, not here**: `perf::statements_outcome`, `sizes_out
 had been written inline after a live `connect`, which is where the primary-key-only exit 0 sat
 unseen. The runners themselves still have no unit test; their argument surface is `args.rs`'s,
 their tables and outcomes `perf.rs`'s.
+**`vars`, `users` and `grants` are the *Server variables* viewer's and the account browser's
+reads as rows, and nothing else** — the same `Db` methods, through `cli/admin.rs`'s pure tables,
+with no grant or revoke beside them (that would need `run_ddl`'s preview, which has no headless
+form). Each is `select_conn`, then what can be refused without the server, then `connect`, then
+the reads under `with_deadline_read`; as for the performance commands, no text gate is asked and
+no `Enforce` session opened, the SQL sent being the database layer's own catalogue reads.
+**`vars`** refuses `--status` where `server_vars::supports_status` is false — every engine but
+MySQL and MariaDB — with a `warn` and exit 2 before connecting, rather than leaving it to
+`Db::fetch_server_vars`' own refusal after `connect` had read the keyring and opened any tunnel.
+It then reads the settings or the counters and filters them through `admin::vars_result`; a
+pattern that matches nothing is exit 0 and no rows, with a note on stderr, as `search`'s empty
+answer is. **`users` and `grants` refuse
+an engine with no accounts first** — `accounts_refusal`, `users::supports_users` asked of the
+saved connection's dialect, a `warn` and exit 2 before dialling, so SQLite and DuckDB are told
+whoever can open the file can do anything to it. Both pass `database_for`'s answer down, since
+`Db::fetch_principals` reads SQL Server's database users in it and `Db::fetch_grants` PostgreSQL's
+per-database privileges, and both read the accounts through `read_accounts` —
+`fetch_principals` under `with_deadline_read`, then `users::sort_principals`, the browser's
+order. `users` prints them through `admin::users_result` and then `Principals::note` on stderr,
+what the list does not cover. `grants` picks its accounts with `admin::grant_subjects` — a name
+that matches none is that function's sentence and exit 2, after the account list was read —
+then makes one `fetch_grants` per account, as the browser
+does, each under its own `with_deadline_read`. **That call is written inline in the loop, with
+the `format!` label hoisted into `what` above it**, for `deadline.rs`'s lexical gate, as the
+performance commands' are. The rows are `admin::grants_result`, then each distinct grant note
+once (`admin::grant_notes`) and the account list's note, all on stderr. A failed or timed-out
+read is `with_deadline_read`'s line and exit 4, and on `grants` one account's failure ends the
+command with nothing printed. The runners have no unit test of their own; their arguments are
+`args.rs`'s, their tables `admin.rs`'s.
 **`export` is `run_export`, `run_query`'s order with the format judged first.** The format is
 the command line's to get right, so it is resolved before a connection is selected:
 `ExportFormat::from_name(--format)`, else `ExportFormat::for_path(--output)`, and neither is a

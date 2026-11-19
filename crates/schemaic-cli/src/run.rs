@@ -438,6 +438,51 @@ async fn dispatch(command: Command) -> Exit {
             output: _,
             timeout,
         } => locks(&file.connections, &conn, out, Duration::from_secs(timeout)).await,
+        Command::Vars {
+            pattern,
+            conn,
+            output: _,
+            status,
+            timeout,
+        } => {
+            vars(
+                &file.connections,
+                &conn,
+                pattern.as_deref(),
+                status,
+                out,
+                Duration::from_secs(timeout),
+            )
+            .await
+        }
+        Command::Users {
+            target,
+            output: _,
+            timeout,
+        } => {
+            users(
+                &file.connections,
+                &target,
+                out,
+                Duration::from_secs(timeout),
+            )
+            .await
+        }
+        Command::Grants {
+            user,
+            target,
+            output: _,
+            timeout,
+        } => {
+            grants(
+                &file.connections,
+                &target,
+                user.as_deref(),
+                out,
+                Duration::from_secs(timeout),
+            )
+            .await
+        }
         Command::Query {
             sql,
             params,
@@ -2718,6 +2763,184 @@ async fn locks(conns: &[Connection], args: &ConnArgs, out: Output, timeout: Dura
         Err(exit) => return exit,
     };
     perf_exit(crate::perf::locks_outcome(&list), out)
+}
+
+/// `schemaic vars [pattern]` — [`Db::fetch_server_vars`], the *Server
+/// variables* viewer's read, filtered by its own search
+/// ([`schemaic_core::server_vars::var_matches`]). `--status` on an engine with
+/// no status list is exit 2, said before anything is opened. A pattern that
+/// matches nothing is exit 0 and no rows, with a note.
+async fn vars(
+    conns: &[Connection],
+    args: &ConnArgs,
+    pattern: Option<&str>,
+    status: bool,
+    out: Output,
+    timeout: Duration,
+) -> Exit {
+    use schemaic_core::server_vars::{self as sv, VarKind};
+    let conn = match select_conn(conns, args) {
+        Ok(c) => c,
+        Err(exit) => return exit,
+    };
+    let conn = &*conn;
+    let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
+    if status && !sv::supports_status(dialect) {
+        warn("only MySQL and MariaDB keep a status list; leave out --status for the settings");
+        return Exit::Usage;
+    }
+    let kind = if status {
+        VarKind::Status
+    } else {
+        VarKind::Variables
+    };
+    let (db, _tunnel) = match connect(conn, args, timeout).await {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let token = tokio_util::sync::CancellationToken::new();
+    let what = if status {
+        "the status counters"
+    } else {
+        "the settings"
+    };
+    let list = match with_deadline_read(what, db.fetch_server_vars(kind), token, timeout).await {
+        Ok(l) => l,
+        Err(exit) => return exit,
+    };
+    let rs = crate::admin::vars_result(&list, pattern);
+    if let Err(exit) = emit_rows(&rs, out) {
+        return exit;
+    }
+    if let (Some(p), 0) = (pattern, rs.row_count()) {
+        warn(&format!(
+            "no setting's name, value or description contains \"{p}\""
+        ));
+    }
+    Exit::Ok
+}
+
+/// Exit 2, said before anything is dialled, on an engine with no accounts
+/// ([`schemaic_core::users::supports_users`]).
+fn accounts_refusal(conn: &Connection) -> Option<Exit> {
+    let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
+    (!schemaic_core::users::supports_users(dialect)).then(|| {
+        warn("this engine has no accounts: whoever can open the file can do anything to it");
+        Exit::Usage
+    })
+}
+
+/// The account list ([`Db::fetch_principals`]) under `timeout`, in the
+/// browser's order — what `users` prints and `grants` picks from.
+async fn read_accounts(
+    db: &Db,
+    database: Option<&str>,
+    timeout: Duration,
+) -> Result<schemaic_core::users::Principals, Exit> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let mut principals = with_deadline_read(
+        "the accounts",
+        db.fetch_principals(database),
+        token,
+        timeout,
+    )
+    .await?;
+    schemaic_core::users::sort_principals(&mut principals.list);
+    Ok(principals)
+}
+
+/// `schemaic users` — [`Db::fetch_principals`], the account browser's list,
+/// in its order. What the list does not cover (an account that cannot read
+/// `mysql.user` sees only itself; SQL Server with no database lists only its
+/// logins) is said on stderr.
+async fn users(conns: &[Connection], target: &Target, out: Output, timeout: Duration) -> Exit {
+    let conn = match select_conn(conns, &target.conn) {
+        Ok(c) => c,
+        Err(exit) => return exit,
+    };
+    let conn = &*conn;
+    if let Some(exit) = accounts_refusal(conn) {
+        return exit;
+    }
+    let database = database_for(target, conn);
+    let (db, _tunnel) = match connect(conn, &target.conn, timeout).await {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let principals = match read_accounts(&db, database.as_deref(), timeout).await {
+        Ok(p) => p,
+        Err(exit) => return exit,
+    };
+    if let Err(exit) = emit_rows(&crate::admin::users_result(&principals.list), out) {
+        return exit;
+    }
+    if let Some(note) = &principals.note {
+        warn(&note.message());
+    }
+    Exit::Ok
+}
+
+/// `schemaic grants [user]` — [`Db::fetch_grants`] for one account, every
+/// host of a bare MySQL name, or every account the server does not own
+/// ([`crate::admin::grant_subjects`]). One read per account, as the browser
+/// makes; each note — what the statements do not cover — is said once.
+async fn grants(
+    conns: &[Connection],
+    target: &Target,
+    who: Option<&str>,
+    out: Output,
+    timeout: Duration,
+) -> Exit {
+    let conn = match select_conn(conns, &target.conn) {
+        Ok(c) => c,
+        Err(exit) => return exit,
+    };
+    let conn = &*conn;
+    if let Some(exit) = accounts_refusal(conn) {
+        return exit;
+    }
+    let database = database_for(target, conn);
+    let (db, _tunnel) = match connect(conn, &target.conn, timeout).await {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let principals = match read_accounts(&db, database.as_deref(), timeout).await {
+        Ok(p) => p,
+        Err(exit) => return exit,
+    };
+    let subjects = match crate::admin::grant_subjects(&principals.list, who) {
+        Ok(s) => s,
+        Err(why) => {
+            warn(&why);
+            return Exit::Usage;
+        }
+    };
+    let mut read = Vec::with_capacity(subjects.len());
+    for p in subjects {
+        let token = tokio_util::sync::CancellationToken::new();
+        let what = format!("the privileges of {}", p.display());
+        match with_deadline_read(
+            &what,
+            db.fetch_grants(database.as_deref(), p),
+            token,
+            timeout,
+        )
+        .await
+        {
+            Ok(g) => read.push((p, g)),
+            Err(exit) => return exit,
+        }
+    }
+    if let Err(exit) = emit_rows(&crate::admin::grants_result(&read), out) {
+        return exit;
+    }
+    for note in crate::admin::grant_notes(&read) {
+        warn(&note);
+    }
+    if let Some(note) = &principals.note {
+        warn(&note.message());
+    }
+    Exit::Ok
 }
 
 /// Did this statement fail because it ran with no database — so the

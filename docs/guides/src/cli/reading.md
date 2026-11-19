@@ -1,8 +1,9 @@
 # Reading and exporting
 
 `query`, `explain`, `export` and `sample` only ever read, as do
-[the commands for finding your way around](#finding-your-way-around-a-database) and
-[the performance commands](#looking-into-a-slow-server). `dump` and `compare` read the database's
+[the commands for finding your way around](#finding-your-way-around-a-database),
+[the performance commands](#looking-into-a-slow-server) and
+[the settings and account commands](#settings-and-accounts). `dump` and `compare` read the database's
 structure and write nothing to the server. None of them asks a question first, because there is
 nothing to say yes to.
 
@@ -184,3 +185,41 @@ Four commands read what the app's [Performance](../schema/performance.md) view a
   at all, so `sizes` exits 2 there, with or without `--indexes`.
 - *Locks.* SQLite and DuckDB have no server sessions, so `locks` exits 2 there. MariaDB lists only locks
   someone is waiting on, and says so on stderr.
+
+## Settings and accounts
+
+```sh
+schemaic vars buffer -c prod
+schemaic users -c prod
+schemaic grants app@% -c prod
+```
+
+Three commands read what the app's **Server variables** and
+[**Users and privileges**](../users/README.md) show. None of them changes anything, and there is
+no granting or revoking from the command line.
+
+| Command  | What it lists | Columns |
+|----------|---------------|---------|
+| `vars`   | The server's settings, or with a pattern only those whose name, value or description contains it, ignoring case | `name`, `value`, `description` |
+| `users`  | The accounts: users, roles and, on SQL Server, logins. Accounts the server owns come last | `account`, `kind` (`user`, `role` or `login`), `system` (`yes` for one the server owns), `attributes` |
+| `grants` | What accounts may do, one `GRANT` statement per row | `account`, `statement` |
+
+- *Where the settings come from.* `SHOW GLOBAL VARIABLES` on MySQL and MariaDB, `pg_settings` on
+  PostgreSQL, `sys.configurations` on SQL Server, `duckdb_settings()` on DuckDB, and a fixed list
+  of read-only `PRAGMA`s on SQLite. MySQL, MariaDB and SQLite give no description. Settings are
+  the server's, so `vars` takes no `-d`. A pattern that matches nothing exits 0, with a note on
+  stderr.
+- *Status counters.* `vars --status` lists MySQL's and MariaDB's status counters
+  (`SHOW GLOBAL STATUS`) instead. The other engines keep no such list, so it exits 2 there.
+- *No accounts on a file.* SQLite and DuckDB have no accounts, so `users` and `grants` exit 2
+  there.
+- *Naming an account.* Write it as `users` lists it. On MySQL and MariaDB that's `app@%`, which
+  is one account; a bare `app` means every host it has, each a separate account with its own
+  privileges. With no account named, `grants` lists every account the server doesn't own. One
+  that isn't there exits 2.
+- *The database matters* on two engines. On SQL Server, `users` and `grants` read the server's
+  logins and the `-d` database's users and roles — with no database, only the logins. On
+  PostgreSQL, `grants` lists the schema, table and sequence privileges of the `-d` database only.
+- *What the list leaves out* is said on stderr, once: privileges held through a role aren't
+  expanded, and an account that can't read `mysql.user` sees only itself. Passwords that
+  MariaDB's grants carry are hidden.

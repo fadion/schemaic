@@ -15,7 +15,8 @@ table is named `schema.table` where it has a namespace. The sizes carry both the
 `stats::format_bytes`' reading of it; a finding's `detail` is `same as <keeper>` or `prefix of
 <wider>`; a lock's `state` is `holds` or `waits`, with the blocking sessions joined. Its cell builders — `col`, `text`,
 `opt_text` and `opt_uint` — are `pub(crate)`, and `inspect::search_result` builds `schemaic
-search`'s rows with the first three rather than a set of its own (`cli/inspect.md`).
+search`'s rows with the first three rather than a set of its own (`cli/inspect.md`), as
+`cli/admin.rs` builds `vars`', `users`' and `grants`'.
 **A suggestion's DDL is printed whole, below the table, and never in a cell.** `missing_result`
 numbers the suggestions and `suggestion_ddl_text` prints each one's statements under the same
 number, because a cell is cut at `MCP_CELL_CHARS` and a cut `CREATE INDEX` is no DDL at all

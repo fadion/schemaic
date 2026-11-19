@@ -21,8 +21,8 @@ connected to the database named after the user, the unscoped landing the exec gu
 no-database arm exists to stop, reached without the guard seeing it
 (`a_blank_database_is_refused_at_parse_time`, `a_zero_timeout_or_limit_is_refused`).
 **`-c` falls back to `SCHEMAIC_CONNECTION` and `-d` to `SCHEMAIC_DATABASE`** (clap's `env`; a
-flag on the command line wins), on `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes` and `sizes` alike, `-c` on
-`databases`, `ping` and `locks`
+flag on the command line wins), on `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `users` and `grants` alike, `-c` on
+`databases`, `ping`, `locks` and `vars`
 (through `ConnArgs`), both on `mcp` (through `McpTarget`) and both on `compare`, whose
 `--source-*` pair has no fallback (below), so an agent's shell is pointed at a connection and a database once. A `SCHEMAIC_DATABASE` that is set
 but blank goes through the same `non_blank` and is refused, not read as unset — it is `-d "$DB"`
@@ -38,7 +38,7 @@ footer and only a caller that asks should get a non-zero exit for rows read corr
 (`fail_on_cap_is_an_opt_in_query_flag`). `exec` has no `--limit` and its cap bounds only what
 is printed, so there is nothing for the flag to report (`exec_has_no_fail_on_cap_flag`).
 **`OutputArgs { format, no_header }` is flattened into every subcommand that prints rows** —
-`list`, `databases`, `ping`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `locks`, `query`, `explain` and `exec` — in place of a `format`
+`list`, `databases`, `ping`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `locks`, `vars`, `users`, `grants`, `query`, `explain` and `exec` — in place of a `format`
 field of each one's own, so `--no-header` is on all of them at once
 (`no_header_is_on_every_row_printing_subcommand`).
 `OutputArgs::output()` is `format::Output::new`, and whether the pair goes together is judged
@@ -182,13 +182,14 @@ how the statement spells it, and the name must be one the statement could spell 
 statement: binding it, and every refusal that depends on the statement, is `run.rs`'s `bind`.
 **`ConnArgs` is `Target` without the database** — `-c` or `--url`, `--read-only` and
 `--password-stdin`, flattened into
-`Target { conn, database }` for `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes` and `sizes`, and taken alone by the
-three subcommands with
+`Target { conn, database }` for `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `users` and `grants`, and taken
+alone by the four subcommands with
 no database to run in: `databases` lists the names `-d` takes, `ping` asks whether the
-server answers at all, and `locks` reads the server's sessions rather than one database's, so
+server answers at all, `locks` reads the server's sessions rather than one database's, and
+`vars` the server's settings, so
 none has a `-d` and passing one is a parse error
 (`databases_has_no_database_flag`, `ping_takes_a_connection_and_the_reachability_timeout`,
-`locks_takes_a_connection_and_no_database`).
+`locks_takes_a_connection_and_no_database`, `vars_takes_an_optional_pattern_and_status`).
 `run.rs`'s `select_conn` and `connect` take `&ConnArgs`, which is what lets every subcommand
 above share them — and `compare` and `mcp`, which have no `ConnArgs` of their own, build one with
 only `connection` set (`..Default::default()`, which `ConnArgs` derives for them) to use them
@@ -248,6 +249,18 @@ ceiling is refused, not clamped** (`perf_limit`, a `1..=max` range), the tools' 
 more than there can be says so rather than silently getting less
 (`statements_defaults_to_total_time_and_twenty`, `a_performance_limit_past_its_ceiling_is_refused`,
 `indexes_and_sizes_each_take_their_switch`).
+**`vars`, `users` and `grants` are the app's *Server variables* viewer and its account browser
+on the command line, read-only** (`cli/admin.rs`; the runners under `cli/run.md`). `vars [pattern]` is
+`ConnArgs` alone — settings are the server's, so `-d` is a parse error — with an optional
+positional matched as the viewer's search matches, `--status` for MySQL's and MariaDB's status
+counters in place of the settings, and `OutputArgs`. `users` has a whole `Target`, because on SQL
+Server the database users listed are one database's; `grants [user]` has one too, for that and
+because PostgreSQL's object privileges are read in the database the command runs in, which its
+help says, and an optional account — `app@%`, or a bare name, which on MySQL and MariaDB means
+every host it has, and every account when absent. None of the three takes a `--limit`. All three
+default `--timeout` to `DEFAULT_TIMEOUT_SECS`
+(`vars_takes_an_optional_pattern_and_status`,
+`users_and_grants_take_a_target_and_grants_an_optional_account`).
 **`mcp` takes `McpTarget` — `-c`, `--url`, `--ai-data` and `-d`, and deliberately no
 `--password-stdin`.** Stdin is
 the MCP client's JSON-RPC stream, so a password read from it would be the client's first
@@ -305,8 +318,8 @@ app's own binary a new subcommand does not reach the CLI until its name is added
 until both names went in (`every_subcommand_routes_to_the_cli`) — and `mcp`, which is not
 the app's `--mcp-serve` above though both start the one server, and `export` after it,
 `dump` after that, `explain` after that, `compare` after that, `completions` after that,
-`import` after that, `statements`, `indexes`, `sizes` and `locks` after that, and `sample` and
-`search` after those.
+`import` after that, `statements`, `indexes`, `sizes` and `locks` after that, `sample` and
+`search` after those, and `vars`, `users` and `grants` after them.
 `schemaic.com` calls
 `run::main` without asking, so a missing name shows everywhere except through it. **That test
 and `the_help_text_names_every_subcommand` read the names off clap's `Command`**

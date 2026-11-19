@@ -115,6 +115,9 @@ SCHEMAIC_PASSWORD="$DB_PASSWORD" schemaic query "SELECT 1" --url "mysql://app@db
 | `indexes`    | A database's unused, duplicate and redundant indexes                         |
 | `sizes`      | A database's largest tables or indexes                                       |
 | `locks`      | The locks sessions hold and wait for                                         |
+| `vars`       | The server's settings, or MySQL's and MariaDB's status counters               |
+| `users`      | The accounts on a server: users, roles and logins                            |
+| `grants`     | What accounts may do, as `GRANT` statements                                  |
 | `query`      | Runs one read-only statement and prints its rows                             |
 | `explain`    | Shows how the server would run a read, and what in the plan looks slow       |
 | `export`     | Streams a read's whole result into a file                                    |
@@ -161,7 +164,8 @@ to stderr, so stdout is always safe to pipe or parse. `--format` picks the shape
 
 - [Reading and exporting](reading.md) — `query`, `explain`, `export`, `dump` and `compare`;
   `describe`, `sample` and `search` for finding your way around; and `statements`, `indexes`,
-  `sizes` and `locks` for a slow server.
+  `sizes` and `locks` for a slow server; and `vars`, `users` and `grants` for the server's settings
+  and accounts.
 - [Running writes](exec.md) — `exec`, the questions it asks first, and running a whole script.
 - [Importing a file](import.md) — `import`, loading a CSV, JSON or Excel file into a table.
 - [MCP server](mcp.md) — hand a connection to an AI agent in your editor or desktop app.

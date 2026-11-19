@@ -31,14 +31,6 @@ Every new command obeys the connection's CLI access opt-in, as the existing ones
   redraw in place; `jsonl` and `csv` append one block per tick, so the output can be piped. Ctrl+C
   ends it cleanly, with exit 0.
 
-### `schemaic vars`, `schemaic users` and `schemaic grants`
-
-- `vars [pattern]` prints the server's variables (`Db::fetch_server_vars`).
-- `users` and `grants [user]` are read-only views of `core::users`. Only where
-  `users::supports_users` says yes, so not DuckDB or SQLite.
-- No grant or revoke from the CLI in this release. Changing access would go through `run_ddl`
-  and its preview, which has no headless form yet (see `schemaic migrate` below).
-
 ## Next release: MCP
 
 ### Resources and prompts

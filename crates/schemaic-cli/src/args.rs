@@ -48,7 +48,8 @@ const AFTER_HELP: &str = concat!(
     "Exit codes:\n",
     "  0  It ran\n",
     "  2  A usage error, or a connection, file or table that is not there; nothing was sent.\n",
-    "     Or a statistics source that is off, or a performance read this engine cannot make\n",
+    "     Or a statistics source that is off, or something this engine does not have\n",
+    "     (sessions, accounts, status counters) or a server read it cannot make\n",
     "  3  A guard refused: not a read, a read-only connection, no --yes, or no CLI access; \
      nothing was sent. Or the connection's settings or session refused it (init SQL, \
      transport, MySQL sql_mode, a read-only PostgreSQL path); your statement never ran\n",
@@ -242,6 +243,58 @@ pub enum Command {
     Locks {
         #[command(flatten)]
         conn: ConnArgs,
+        #[command(flatten)]
+        output: OutputArgs,
+        /// Seconds before the read is given up on.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
+        timeout: u64,
+    },
+    /// List the server's settings, or with a pattern those whose name, value
+    /// or description contains it.
+    ///
+    /// SHOW GLOBAL VARIABLES on MySQL and MariaDB, pg_settings on
+    /// PostgreSQL, sys.configurations on SQL Server, a fixed list of read-only
+    /// PRAGMAs on SQLite and duckdb_settings() on DuckDB.
+    Vars {
+        /// Keep only the settings whose name, value or description contains
+        /// this, ignoring case.
+        pattern: Option<String>,
+        #[command(flatten)]
+        conn: ConnArgs,
+        #[command(flatten)]
+        output: OutputArgs,
+        /// The server's status counters instead (SHOW GLOBAL STATUS) —
+        /// MySQL and MariaDB only.
+        #[arg(long)]
+        status: bool,
+        /// Seconds before the read is given up on.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
+        timeout: u64,
+    },
+    /// List the server's accounts: users and roles, and on SQL Server its
+    /// logins and the database's users.
+    ///
+    /// Read-only. Not on SQLite or DuckDB, which have no accounts.
+    Users {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: OutputArgs,
+        /// Seconds before the read is given up on.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
+        timeout: u64,
+    },
+    /// Show what accounts may do, as GRANT statements.
+    ///
+    /// One account, or every account the server does not own. Read-only.
+    /// On PostgreSQL, object privileges are those of the database the command
+    /// runs in (-d).
+    Grants {
+        /// The account: `app@%` on MySQL and MariaDB, or the bare name, which
+        /// there means every host it has. Every account when absent.
+        user: Option<String>,
+        #[command(flatten)]
+        target: Target,
         #[command(flatten)]
         output: OutputArgs,
         /// Seconds before the read is given up on.
@@ -610,6 +663,9 @@ impl Command {
             | Command::Indexes { output, .. }
             | Command::Sizes { output, .. }
             | Command::Locks { output, .. }
+            | Command::Vars { output, .. }
+            | Command::Users { output, .. }
+            | Command::Grants { output, .. }
             | Command::Query { output, .. }
             | Command::Explain { output, .. }
             | Command::Exec { output, .. } => Some(output),
@@ -1012,6 +1068,9 @@ pub fn wants_cli(argv: &[String]) -> bool {
                 | "indexes"
                 | "sizes"
                 | "locks"
+                | "vars"
+                | "users"
+                | "grants"
                 | "query"
                 | "explain"
                 | "export"
@@ -1674,6 +1733,47 @@ mod tests {
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
         let err = parse(&["schemaic", "describe", "t", "-c", "1", "--limit", "5"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    /// `vars` takes a connection and no database — settings are the
+    /// server's — and an optional pattern.
+    #[test]
+    fn vars_takes_an_optional_pattern_and_status() {
+        let cli = parse(&["schemaic", "vars", "-c", "1"]).unwrap();
+        let Command::Vars {
+            pattern, status, ..
+        } = cli.command
+        else {
+            panic!("expected vars");
+        };
+        assert_eq!(pattern, None);
+        assert!(!status);
+        let cli = parse(&["schemaic", "vars", "buffer", "-c", "1", "--status"]).unwrap();
+        let Command::Vars {
+            pattern, status, ..
+        } = cli.command
+        else {
+            panic!("expected vars");
+        };
+        assert_eq!(pattern.as_deref(), Some("buffer"));
+        assert!(status);
+        let err = parse(&["schemaic", "vars", "-c", "1", "-d", "x"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn users_and_grants_take_a_target_and_grants_an_optional_account() {
+        let cli = parse(&["schemaic", "users", "-c", "1", "-d", "shop"]).unwrap();
+        assert!(matches!(cli.command, Command::Users { .. }));
+        let user = |args: &[&str]| match parse(args).unwrap().command {
+            Command::Grants { user, .. } => user,
+            other => panic!("expected grants, got {other:?}"),
+        };
+        assert_eq!(user(&["schemaic", "grants", "-c", "1"]), None);
+        assert_eq!(
+            user(&["schemaic", "grants", "app@%", "-c", "1"]).as_deref(),
+            Some("app@%")
+        );
     }
 
     #[test]

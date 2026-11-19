@@ -72,7 +72,11 @@ stderr. Of their reads only `fetch_schema` takes the token it is handed; `fetch_
 `fetch_missing_indexes`, `fetch_table_stats` and `fetch_locks` take none, so the deadline abandons
 them, `databases`' trade. Three are bounded underneath as well — `WORKLOAD_TIMEOUT`, 30 s, around
 the first two, `PING_TIMEOUT` around the locks (`cli/mcp.md`) — so a `--timeout` longer than that
-bound never fires for them. The helper counts as wrapped because `with_deadline` is a prefix of
+bound never fires for them. `vars`, `users` and `grants` read through the same helper, and none
+of their reads takes a token either: `fetch_server_vars` is bounded underneath by `PING_TIMEOUT`,
+five seconds, as the locks are, while `fetch_principals` and `fetch_grants` wrap theirs in no
+timeout at `Db`'s level, so for those two the deadline abandoning the read is what `--timeout`
+does. The helper counts as wrapped because `with_deadline` is a prefix of
 its name, `with_deadline_unwound`'s case; rename it to something else and the gate goes red at
 every call, which is the point.
 **The gate that produced this module is the part worth keeping.** `mcp.rs`'s
