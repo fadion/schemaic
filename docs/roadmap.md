@@ -9,27 +9,8 @@ the architecture document (`architecture.md` and `architecture/`), an instructio
 work belongs in `AGENTS.md`. When a phase here lands, its facts move into the architecture files in
 the same change and the phase is deleted from this file rather than ticked off.
 
-The first two sections are the next release, decided; **Under consideration** is a list of
+The first section is the next release, decided; **Under consideration** is a list of
 candidates with no decision taken yet. An item moves up only with the user's say-so.
-
-## Next release: CLI
-
-Most of what is missing from `schemaic` already exists one layer down, in the MCP server or in
-`schemaic-core`/`schemaic-db`, so each item here is wiring and a guide page, not new logic.
-Every new command obeys the connection's CLI access opt-in, as the existing ones do.
-
-### `schemaic sessions`, `schemaic kill` and `--watch`
-
-- `sessions` lists the server's sessions (`Db::fetch_sessions`). Only on engines where
-  `activity::supports_activity` says yes; the others refuse with its reason, not an empty table.
-- `kill <id>` ends a session (`Db::kill_session`), behind `activity::kill_verdict`, and needs
-  `--yes` to run. `--yes` answers a confirm, never a refusal, as it does on `exec`. Only where
-  `supports_kill` says yes.
-- **The MCP server gets no kill tool.** The agent is told to send the user to *Server activity*,
-  and that stays the rule.
-- `--watch N` re-runs `locks`, `statements` or `sessions` every N seconds. `table` and `vertical`
-  redraw in place; `jsonl` and `csv` append one block per tick, so the output can be piped. Ctrl+C
-  ends it cleanly, with exit 0.
 
 ## Next release: MCP
 

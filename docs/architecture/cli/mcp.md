@@ -611,7 +611,9 @@ through `format_table_cells` at `STATEMENT_CHARS` (400) rather than `MCP_CELL_CH
 and the list is short by default. `current_locks` takes no arguments and is `Db::fetch_locks`,
 Server Activity's *Locks* read, saying when the list was capped and when the server lists
 contended locks only; its description sends the model to the user, and the panel's *Kill
-session*, for a session that should end. `table_sizes {database?, limit?}` is `workload::largest`
+session*, for a session that should end. **There is no kill tool, and `schemaic kill` was given
+none deliberately** (`cli/sessions.md`): the agent is told to send the user to *Server
+activity*, and from this crate only a command line saying `--yes` ends one. `table_sizes {database?, limit?}` is `workload::largest`
 over `fetch_table_stats`, and rather than printing an empty second table says which empty it is —
 the engine reports index sizes per table, or the database has none — by
 `workload::index_sizes_per_table_only`, the question the app's view asks too — and on an engine

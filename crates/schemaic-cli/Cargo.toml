@@ -26,8 +26,9 @@ clap_complete = { workspace = true }
 # serde rather than as struct literals — a new `Connection` field does not send
 # anyone editing fixtures here.
 serde_json = { workspace = true }
-# `io-std` and `io-util` for the MCP server's stdin/stdout line loop.
-tokio = { workspace = true, features = ["io-util", "io-std"] }
+# `io-std` and `io-util` for the MCP server's stdin/stdout line loop;
+# `signal` for `--watch`, which Ctrl+C ends with exit 0.
+tokio = { workspace = true, features = ["io-util", "io-std", "signal"] }
 tokio-util = { workspace = true }
 
 [dev-dependencies]

@@ -76,7 +76,12 @@ bound never fires for them. `vars`, `users` and `grants` read through the same h
 of their reads takes a token either: `fetch_server_vars` is bounded underneath by `PING_TIMEOUT`,
 five seconds, as the locks are, while `fetch_principals` and `fetch_grants` wrap theirs in no
 timeout at `Db`'s level, so for those two the deadline abandoning the read is what `--timeout`
-does. The helper counts as wrapped because `with_deadline` is a prefix of
+does. `sessions` and `kill` read their list through it too, and neither read takes a token:
+`fetch_sessions` is bounded underneath by `PING_TIMEOUT`, five seconds, so a `--timeout` past
+five never fires for it either. **The kill itself is not read through the helper**, being a
+write: `run.rs` awaits `Db::kill_session` under `with_deadline` directly, and both its own
+`CANCEL_TIMEOUT` (reported as a connect timeout) and the deadline are exit 5 — a kill that timed
+out may have landed — while any other error is exit 4. The helper counts as wrapped because `with_deadline` is a prefix of
 its name, `with_deadline_unwound`'s case; rename it to something else and the gate goes red at
 every call, which is the point.
 **The gate that produced this module is the part worth keeping.** `mcp.rs`'s

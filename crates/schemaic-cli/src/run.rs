@@ -390,15 +390,18 @@ async fn dispatch(command: Command) -> Exit {
             order,
             limit,
             timeout,
+            watch,
         } => {
-            statements(
-                &file.connections,
-                &target,
-                out,
-                order,
-                limit,
-                Duration::from_secs(timeout),
-            )
+            watched(&watch, out, || {
+                statements(
+                    &file.connections,
+                    &target,
+                    out,
+                    order,
+                    limit,
+                    Duration::from_secs(timeout),
+                )
+            })
             .await
         }
         Command::Indexes {
@@ -437,7 +440,46 @@ async fn dispatch(command: Command) -> Exit {
             conn,
             output: _,
             timeout,
-        } => locks(&file.connections, &conn, out, Duration::from_secs(timeout)).await,
+            watch,
+        } => {
+            watched(&watch, out, || {
+                locks(&file.connections, &conn, out, Duration::from_secs(timeout))
+            })
+            .await
+        }
+        Command::Sessions {
+            conn,
+            output: _,
+            timeout,
+            watch,
+        } => {
+            watched(&watch, out, || {
+                sessions(&file.connections, &conn, out, Duration::from_secs(timeout))
+            })
+            .await
+        }
+        Command::Kill {
+            id,
+            conn,
+            query,
+            yes,
+            timeout,
+        } => {
+            let kind = if query {
+                schemaic_core::activity::KillKind::Query
+            } else {
+                schemaic_core::activity::KillKind::Session
+            };
+            kill(
+                &file.connections,
+                &conn,
+                id,
+                kind,
+                yes,
+                Duration::from_secs(timeout),
+            )
+            .await
+        }
         Command::Vars {
             pattern,
             conn,
@@ -2763,6 +2805,174 @@ async fn locks(conns: &[Connection], args: &ConnArgs, out: Output, timeout: Dura
         Err(exit) => return exit,
     };
     perf_exit(crate::perf::locks_outcome(&list), out)
+}
+
+/// Run `tick` once, or with `--watch N` every N seconds until Ctrl+C
+/// ([`crate::watch`]). Whether the format can be watched is asked before the
+/// first tick, so `--watch` with `json` reads nothing.
+async fn watched<F, Fut>(watch: &crate::args::WatchArgs, out: Output, mut tick: F) -> Exit
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Exit>,
+{
+    use std::io::IsTerminal;
+    let Some(secs) = watch.watch else {
+        return tick().await;
+    };
+    let draw = match crate::watch::draw_for(out.format, std::io::stdout().is_terminal()) {
+        Ok(d) => d,
+        Err(why) => {
+            warn(&why);
+            return Exit::Usage;
+        }
+    };
+    crate::watch::watch(Duration::from_secs(secs), draw, tick).await
+}
+
+/// `schemaic sessions` — [`Db::fetch_sessions`], *Server activity*'s list, in
+/// its order ([`schemaic_core::activity::prepare`]). An engine with no server
+/// sessions (SQLite, DuckDB) is exit 2, before anything is opened.
+async fn sessions(conns: &[Connection], args: &ConnArgs, out: Output, timeout: Duration) -> Exit {
+    let conn = match select_conn(conns, args) {
+        Ok(c) => c,
+        Err(exit) => return exit,
+    };
+    let conn = &*conn;
+    if let Some(exit) = no_sessions_refusal(conn) {
+        return exit;
+    }
+    let (db, _tunnel) = match connect(conn, args, timeout).await {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let list = match read_sessions(&db, timeout).await {
+        Ok(l) => l,
+        Err(exit) => return exit,
+    };
+    if let Err(exit) = emit_rows(&crate::sessions::sessions_result(&list.0), out) {
+        return exit;
+    }
+    if list.0.is_empty() {
+        warn("no other sessions are connected; this command's own is left out");
+    }
+    if list.1 {
+        warn(&format!(
+            "only the first {} sessions are listed",
+            schemaic_core::activity::MAX_SESSIONS
+        ));
+    }
+    Exit::Ok
+}
+
+/// Exit 2, said before anything is dialled, on an engine with no server
+/// sessions ([`schemaic_core::activity::supports_activity`]).
+fn no_sessions_refusal(conn: &Connection) -> Option<Exit> {
+    let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
+    (!schemaic_core::activity::supports_activity(dialect)).then(|| {
+        warn("this engine has no server sessions");
+        Exit::Usage
+    })
+}
+
+/// The sessions ([`Db::fetch_sessions`]) under `timeout`, prepared as the
+/// panel prepares them — sorted, `blocks` derived — and whether the list was
+/// cut at [`schemaic_core::activity::MAX_SESSIONS`].
+async fn read_sessions(
+    db: &Db,
+    timeout: Duration,
+) -> Result<(Vec<schemaic_core::activity::SessionInfo>, bool), Exit> {
+    let token = tokio_util::sync::CancellationToken::new();
+    let mut list = with_deadline_read("the sessions", db.fetch_sessions(), token, timeout).await?;
+    let truncated = schemaic_core::activity::prepare(&mut list);
+    Ok((list, truncated))
+}
+
+/// `schemaic kill <id>` — [`Db::kill_session`], *Server activity*'s Kill, on
+/// the command line. **The one write among the server commands**, so it is
+/// asked of as `exec` is: refused on a read-only connection whatever is said,
+/// and without `--yes` refused with the sentence the panel's confirm shows —
+/// both exit 3, before anything is dialled. `--yes` answers the question and
+/// never a refusal. Then the session has to be in the server's list now (exit
+/// 2 if not) — which catches an id that has gone, though not one the server
+/// has since handed to another connection: the id is the caller's word. The
+/// kill itself is `Db::kill_session`, which reads PostgreSQL's refusal through
+/// `activity::kill_verdict`.
+///
+/// **No MCP twin**: the agent is told to send the user to *Server activity*.
+async fn kill(
+    conns: &[Connection],
+    args: &ConnArgs,
+    id: i64,
+    kind: schemaic_core::activity::KillKind,
+    yes: bool,
+    timeout: Duration,
+) -> Exit {
+    use schemaic_core::activity as act;
+    let conn = match select_conn(conns, args) {
+        Ok(c) => c,
+        Err(exit) => return exit,
+    };
+    let conn = &*conn;
+    let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
+    if let Some(exit) = no_sessions_refusal(conn) {
+        return exit;
+    }
+    if !act::supports_kill_kind(dialect, kind) {
+        warn(
+            &crate::sessions::kill_refusal(dialect, kind, id, &[])
+                .unwrap_or_else(|| "this engine cannot do that kind of kill".to_string()),
+        );
+        return Exit::Usage;
+    }
+    if conn.read_only || args.read_only {
+        warn(&format!("refused: {}", act::read_only_refusal(kind)));
+        return Exit::Refused;
+    }
+    if !yes {
+        warn(&format!(
+            "refused: {}",
+            crate::sessions::kill_question(kind, id, dialect)
+        ));
+        hint("add --yes to go ahead");
+        return Exit::Refused;
+    }
+    let (db, _tunnel) = match connect(conn, args, timeout).await {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let (list, _) = match read_sessions(&db, timeout).await {
+        Ok(l) => l,
+        Err(exit) => return exit,
+    };
+    if let Some(why) = crate::sessions::kill_refusal(dialect, kind, id, &list) {
+        warn(&why);
+        return Exit::Usage;
+    }
+    let token = tokio_util::sync::CancellationToken::new();
+    // **A kill that times out may have landed**, which is exit 5's meaning —
+    // not 4's "retrying may work": `Db::kill_session` bounds itself at
+    // `CANCEL_TIMEOUT` and reports that as a connect timeout, and the request
+    // may already be on the server either way.
+    match crate::deadline::with_deadline(db.kill_session(id, kind), token, timeout).await {
+        Some(Ok(())) => {}
+        Some(Err(schemaic_db::DbError::ConnectFailed(schemaic_db::ConnectFailure::TimedOut)))
+        | None => {
+            warn(&format!(
+                "the kill of session {id} timed out after it was sent; it may have happened. \
+                 Check with `schemaic sessions` before trying again"
+            ));
+            return Exit::Unknown;
+        }
+        Some(Err(e)) => {
+            warn(&format!("the kill of session {id} failed: {e}"));
+            return Exit::Failed;
+        }
+    }
+    warn(&match kind {
+        act::KillKind::Query => format!("cancelled the statement session {id} was running"),
+        act::KillKind::Session => format!("ended session {id}"),
+    });
+    Exit::Ok
 }
 
 /// `schemaic vars [pattern]` — [`Db::fetch_server_vars`], the *Server

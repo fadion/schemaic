@@ -204,6 +204,8 @@ pub enum Command {
         /// Seconds before the read is given up on.
         #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
         timeout: u64,
+        #[command(flatten)]
+        watch: WatchArgs,
     },
     /// List a database's unused, duplicate and prefix-redundant indexes.
     ///
@@ -246,6 +248,48 @@ pub enum Command {
         #[command(flatten)]
         output: OutputArgs,
         /// Seconds before the read is given up on.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
+        timeout: u64,
+        #[command(flatten)]
+        watch: WatchArgs,
+    },
+    /// List the server's sessions: who is connected, what each is running,
+    /// and who is waiting on whom.
+    ///
+    /// The id is what `schemaic kill` takes. An idle session's last statement
+    /// is not shown, only one that is running. Not on SQLite or DuckDB, which
+    /// have no server sessions.
+    Sessions {
+        #[command(flatten)]
+        conn: ConnArgs,
+        #[command(flatten)]
+        output: OutputArgs,
+        /// Seconds before the read is given up on.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
+        timeout: u64,
+        #[command(flatten)]
+        watch: WatchArgs,
+    },
+    /// End a server session, or with --query cancel only its statement.
+    ///
+    /// Ending a session rolls back any transaction it has open and drops its
+    /// client's connection. Always needs --yes, and is refused on a read-only
+    /// connection. `schemaic sessions` lists the ids.
+    Kill {
+        /// The session's id, as `schemaic sessions` prints it.
+        #[arg(allow_negative_numbers = false)]
+        id: i64,
+        #[command(flatten)]
+        conn: ConnArgs,
+        /// Cancel the running statement and keep the session. Not on SQL
+        /// Server, which has no such kill.
+        #[arg(long)]
+        query: bool,
+        /// Answer the question every kill is asked. It cannot unlock a
+        /// read-only connection.
+        #[arg(long)]
+        yes: bool,
+        /// Seconds before reading the sessions is given up on.
         #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS, value_parser = at_least_one_second())]
         timeout: u64,
     },
@@ -640,6 +684,17 @@ pub struct OutputArgs {
     pub no_header: bool,
 }
 
+/// `--watch`, on the commands that read something that changes by the second.
+#[derive(clap::Args, Debug, Default, PartialEq, Eq)]
+pub struct WatchArgs {
+    /// Run again every this many seconds until Ctrl+C, which ends it with
+    /// exit 0. table and vertical redraw the screen in place on a terminal;
+    /// jsonl and csv add one block per run, so the output can be piped. Not
+    /// with json.
+    #[arg(long, value_name = "SECONDS", value_parser = at_least_one_second())]
+    pub watch: Option<u64>,
+}
+
 impl OutputArgs {
     /// The two flags as one [`Output`], or why they do not go together.
     pub fn output(&self) -> Result<Output, String> {
@@ -663,6 +718,7 @@ impl Command {
             | Command::Indexes { output, .. }
             | Command::Sizes { output, .. }
             | Command::Locks { output, .. }
+            | Command::Sessions { output, .. }
             | Command::Vars { output, .. }
             | Command::Users { output, .. }
             | Command::Grants { output, .. }
@@ -671,7 +727,9 @@ impl Command {
             | Command::Exec { output, .. } => Some(output),
             // `export` writes its rows to a file, in its own `--format`.
             // `compare` prints a script, not rows.
+            // `kill` prints no rows: what it did goes to stderr.
             Command::Export { .. }
+            | Command::Kill { .. }
             | Command::Dump { .. }
             | Command::Compare { .. }
             | Command::Import { .. }
@@ -1068,6 +1126,8 @@ pub fn wants_cli(argv: &[String]) -> bool {
                 | "indexes"
                 | "sizes"
                 | "locks"
+                | "sessions"
+                | "kill"
                 | "vars"
                 | "users"
                 | "grants"
@@ -1732,6 +1792,51 @@ mod tests {
         let err = parse(&["schemaic", "describe", "-c", "1"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
         let err = parse(&["schemaic", "describe", "t", "-c", "1", "--limit", "5"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    /// `--watch` is on the three reads that change by the second, takes
+    /// whole seconds from one, and is off unless given.
+    #[test]
+    fn watch_is_on_locks_statements_and_sessions() {
+        let watch = |args: &[&str]| match parse(args).unwrap().command {
+            Command::Locks { watch, .. }
+            | Command::Statements { watch, .. }
+            | Command::Sessions { watch, .. } => watch.watch,
+            other => panic!("expected a watched command, got {other:?}"),
+        };
+        assert_eq!(watch(&["schemaic", "sessions", "-c", "1"]), None);
+        assert_eq!(
+            watch(&["schemaic", "locks", "-c", "1", "--watch", "2"]),
+            Some(2)
+        );
+        assert_eq!(
+            watch(&["schemaic", "statements", "-c", "1", "--watch", "10"]),
+            Some(10)
+        );
+        let err = parse(&["schemaic", "sessions", "-c", "1", "--watch", "0"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        let err = parse(&["schemaic", "vars", "-c", "1", "--watch", "2"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    /// `kill` takes an id, ends the session unless told `--query`, and is
+    /// asked nothing unless told `--yes`.
+    #[test]
+    fn kill_takes_an_id_and_defaults_to_the_session_without_yes() {
+        let cli = parse(&["schemaic", "kill", "1234", "-c", "1"]).unwrap();
+        let Command::Kill { id, query, yes, .. } = cli.command else {
+            panic!("expected kill");
+        };
+        assert_eq!((id, query, yes), (1234, false, false));
+        let cli = parse(&["schemaic", "kill", "7", "-c", "1", "--query", "--yes"]).unwrap();
+        let Command::Kill { query, yes, .. } = cli.command else {
+            panic!("expected kill");
+        };
+        assert!(query && yes);
+        assert!(parse(&["schemaic", "kill", "-c", "1"]).is_err());
+        assert!(parse(&["schemaic", "kill", "abc", "-c", "1"]).is_err());
+        let err = parse(&["schemaic", "kill", "7", "-c", "1", "--format", "json"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 

@@ -115,6 +115,8 @@ SCHEMAIC_PASSWORD="$DB_PASSWORD" schemaic query "SELECT 1" --url "mysql://app@db
 | `indexes`    | A database's unused, duplicate and redundant indexes                         |
 | `sizes`      | A database's largest tables or indexes                                       |
 | `locks`      | The locks sessions hold and wait for                                         |
+| `sessions`   | The server's sessions: who is connected and what each is running             |
+| `kill`       | Ends a server session, or with `--query` cancels only its statement          |
 | `vars`       | The server's settings, or MySQL's and MariaDB's status counters               |
 | `users`      | The accounts on a server: users, roles and logins                            |
 | `grants`     | What accounts may do, as `GRANT` statements                                  |
@@ -153,7 +155,7 @@ to stderr, so stdout is always safe to pipe or parse. `--format` picks the shape
 | Code | Meaning                                                                                |
 |------|----------------------------------------------------------------------------------------|
 | 0    | It ran                                                                                 |
-| 2    | A usage error, or a connection, file or table that isn't there. Nothing was sent. Or a performance command's statistics are off, or the engine doesn't have what it asks for |
+| 2    | A usage error, or a connection, file, table or session that isn't there. Nothing was sent. Or a performance command's statistics are off, or the engine doesn't have what it asks for |
 | 3    | Refused: not a read, a read-only connection, no `--yes`, no CLI access, or a connection setting that makes it unsafe. Your statement never ran, and running it again unchanged refuses again |
 | 4    | The server or the connection failed. Retrying may work                                 |
 | 5    | A write timed out after it was sent and may have been applied. Check before retrying   |
@@ -164,8 +166,9 @@ to stderr, so stdout is always safe to pipe or parse. `--format` picks the shape
 
 - [Reading and exporting](reading.md) — `query`, `explain`, `export`, `dump` and `compare`;
   `describe`, `sample` and `search` for finding your way around; and `statements`, `indexes`,
-  `sizes` and `locks` for a slow server; and `vars`, `users` and `grants` for the server's settings
+  `sizes`, `locks` and `sessions` for a slow server; and `vars`, `users` and `grants` for the server's settings
   and accounts.
-- [Running writes](exec.md) — `exec`, the questions it asks first, and running a whole script.
+- [Running writes](exec.md) — `exec`, the questions it asks first, running a whole script, and
+  ending a session with `kill`.
 - [Importing a file](import.md) — `import`, loading a CSV, JSON or Excel file into a table.
 - [MCP server](mcp.md) — hand a connection to an AI agent in your editor or desktop app.

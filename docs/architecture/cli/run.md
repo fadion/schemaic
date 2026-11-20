@@ -3,7 +3,7 @@
 `cli/run.rs` — dispatch, and the module that owns the output contract. **stdout is data; stderr
 is everything else** — no banners, no warnings, no progress — which is what makes `--format=json`
 safe to parse and `--format=csv` safe to redirect. The other half is `Exit`, and it has **seven**
-outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` or `sample` table that is not there, `grants`' account that is not there, a performance read the server cannot answer, and `vars --status`, `users` or `grants` on an engine without the list — below), 3 a guard
+outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` or `sample` table that is not there, `grants`' account that is not there, `kill`'s session that is not there, a performance read the server cannot answer, and `vars --status`, `users`, `grants`, `sessions`, `kill` or `kill --query` on an engine without the list or the kill — below), 3 a guard
 refusal, 4 a server or connection failure, 5 a **write** whose deadline passed after it was
 sent, 6 a read `--limit` cut short, under `query --fail-on-cap` only, 7 an `import` whose file
 the check refused, nothing written (`Exit::Rejected`). A new outcome gets a new
@@ -206,7 +206,7 @@ has no header — is a `warn` and `Exit::Usage` before anything is read, the way
 refusals are. The resolved
 `Output` is what `list`, `databases`, `ping`, `tables`, `describe`, `sample`, `search`,
 `statements`, `indexes`,
-`sizes`, `locks`, `vars`, `users`, `grants`, `run_query`, `run_explain`,
+`sizes`, `locks`, `sessions`, `vars`, `users`, `grants`, `run_query`, `run_explain`,
 `run_exec` and `emit_rows` take in place of
 a `Format`. No test pins that order; it is the code's.
 **`databases` lists the names `-d` takes, because a CLI user usually starts with none.** The
@@ -352,6 +352,40 @@ once (`admin::grant_notes`) and the account list's note, all on stderr. A failed
 read is `with_deadline_read`'s line and exit 4, and on `grants` one account's failure ends the
 command with nothing printed. The runners have no unit test of their own; their arguments are
 `args.rs`'s, their tables `admin.rs`'s.
+**`sessions` and `kill` are *Server activity*'s list and its Kill on the command line**
+(`cli/sessions.md`). **`sessions`** is `select_conn`, then `no_sessions_refusal` —
+`activity::supports_activity` asked of the saved connection's dialect, a `warn` and exit 2 before
+dialling, so SQLite and DuckDB are told they have no server sessions — then `connect` and
+`read_sessions`: `Db::fetch_sessions` under `with_deadline_read`, then `activity::prepare`, the
+panel's own sort and `blocks` derivation, which also answers whether the list was cut at
+`activity::MAX_SESSIONS`. The rows are `sessions::sessions_result` through `emit_rows`; an empty
+list is exit 0 with a note that the command's own session is left out, and a cut one says so on
+stderr. As for the reads above, no text gate is asked and no `Enforce` session opened.
+**`kill <id>` is the one write among the server commands, and is asked of as `exec` is.** Its
+order is the contract: `select_conn`; `no_sessions_refusal` (exit 2); `supports_kill_kind` — SQL
+Server has no `--query`, a cancel that keeps the session — exit 2 with `kill_refusal`'s sentence;
+a read-only connection, saved or `--read-only` beside a `--url`, refused with
+`activity::read_only_refusal`'s sentence, exit 3; and without `--yes`, `sessions::kill_question` —
+the panel's confirm for a session known only by its id — with a `hint:` to add `--yes`, exit 3.
+**All four are before anything is dialled**, and **`--yes` answers the question and never a
+refusal**, `exec`'s rule: no flag gets a kill past a read-only connection. Only then `connect`,
+`read_sessions`, and `kill_refusal` against the live list — an id the server no longer lists, or
+`--query` on a session running no statement, is exit 2. **That check catches an id that has gone,
+not one the server has since handed to another connection**: the id is the caller's word, and
+nothing here can tell the two apart. The kill is `Db::kill_session(id, kind)` under
+`deadline::with_deadline` directly rather than `with_deadline_read`, because it is a write: a
+timeout — the deadline's, or `kill_session`'s own `CANCEL_TIMEOUT`, which arrives as a connect
+timeout — is **exit 5**, the kill may have landed, said with a pointer to `schemaic sessions`;
+any other error is exit 4. PostgreSQL's `false` answer is read through `activity::kill_verdict`
+inside `kill_session` (`db/overview.md`), and what was done goes to stderr — "ended session N" or
+"cancelled the statement session N was running" — exit 0, with nothing on stdout: `kill` has no
+output flags. **There is no MCP twin** (`cli/mcp.md`).
+**`--watch N` re-runs `locks`, `statements` or `sessions` every N seconds** through `watched(watch,
+out, tick)`: without the flag it is one tick, the command as it always was; with it,
+`watch::draw_for` is asked before the first tick, so `--watch` with `--format json` is a `warn`
+and exit 2 with nothing read, and then `watch::watch` runs the tick until Ctrl+C or a tick that
+does not exit 0 (`cli/watch.md`). Each tick is the whole runner — `select_conn`, `connect`, the
+read — so every tick dials afresh, the one-connection-per-operation rule kept at the tick's grain.
 **`export` is `run_export`, `run_query`'s order with the format judged first.** The format is
 the command line's to get right, so it is resolved before a connection is selected:
 `ExportFormat::from_name(--format)`, else `ExportFormat::for_path(--output)`, and neither is a

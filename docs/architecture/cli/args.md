@@ -22,7 +22,7 @@ no-database arm exists to stop, reached without the guard seeing it
 (`a_blank_database_is_refused_at_parse_time`, `a_zero_timeout_or_limit_is_refused`).
 **`-c` falls back to `SCHEMAIC_CONNECTION` and `-d` to `SCHEMAIC_DATABASE`** (clap's `env`; a
 flag on the command line wins), on `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `users` and `grants` alike, `-c` on
-`databases`, `ping`, `locks` and `vars`
+`databases`, `ping`, `locks`, `sessions`, `kill` and `vars`
 (through `ConnArgs`), both on `mcp` (through `McpTarget`) and both on `compare`, whose
 `--source-*` pair has no fallback (below), so an agent's shell is pointed at a connection and a database once. A `SCHEMAIC_DATABASE` that is set
 but blank goes through the same `non_blank` and is refused, not read as unset — it is `-d "$DB"`
@@ -38,14 +38,14 @@ footer and only a caller that asks should get a non-zero exit for rows read corr
 (`fail_on_cap_is_an_opt_in_query_flag`). `exec` has no `--limit` and its cap bounds only what
 is printed, so there is nothing for the flag to report (`exec_has_no_fail_on_cap_flag`).
 **`OutputArgs { format, no_header }` is flattened into every subcommand that prints rows** —
-`list`, `databases`, `ping`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `locks`, `vars`, `users`, `grants`, `query`, `explain` and `exec` — in place of a `format`
+`list`, `databases`, `ping`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `locks`, `sessions`, `vars`, `users`, `grants`, `query`, `explain` and `exec` — in place of a `format`
 field of each one's own, so `--no-header` is on all of them at once
 (`no_header_is_on_every_row_printing_subcommand`).
 `OutputArgs::output()` is `format::Output::new`, and whether the pair goes together is judged
 there rather than by clap; `Command::output_args()` hands it to `run.rs`, `None` for `version`,
-`completions`, `mcp`, `export`, `dump`, `compare` and `import` — `export` and `dump` write their rows to a file, `export`
-in a format of its own, `compare` prints a script rather than rows, and `import` prints nothing to
-stdout at all, so none of the four has a stdout format to judge.
+`completions`, `mcp`, `export`, `dump`, `compare`, `import` and `kill` — `export` and `dump` write their rows to a file, `export`
+in a format of its own, `compare` prints a script rather than rows, and `import` and `kill` print
+nothing to stdout at all, so none of the five has a stdout format to judge.
 **`explain` is `query`'s inputs and nothing a read does not take**: `SqlArgs`, `Target` and
 `OutputArgs` as `query` has them, comment-led SQL included, and `--timeout` at
 `DEFAULT_TIMEOUT_SECS`. It has no `--yes`, for `query`'s reason; no `--limit`, the plan being
@@ -102,9 +102,10 @@ help lists them where `--format` is. It is **a literal, checked against the code
 built from it**, because clap takes a `&'static str` there — `run.rs`'s tests hold it to `Exit`
 and `Format::NAMES`. Those tests read the text by its shape, which is the part to keep when
 editing it: an exit line is one whose first word is a number (the `\` continuation on 3 keeps
-its tail on the same line; 2's second line, the performance reads the server cannot answer, is a
-real line of its own and passes only because it opens with `Or` — a number there would read as an
-eighth code), and a format line is one indented by two spaces, so the
+its tail on the same line; 2's two further lines — a statistics source that is off, or something
+the engine does not have (sessions, accounts, status counters) or a server read it cannot make —
+are real lines of their own and pass only because they open with `Or` and `(` — a number there
+would read as an eighth code), and a format line is one indented by two spaces, so the
 `--no-header` and stdout/stderr lines under the formats sit at column 0 on purpose. **It is a
 `concat!` of `\n`-terminated literals, one per line**, not one literal with its breaks typed in:
 the columns are aligned with space runs, and a space run after a real line break is what
@@ -183,10 +184,10 @@ statement: binding it, and every refusal that depends on the statement, is `run.
 **`ConnArgs` is `Target` without the database** — `-c` or `--url`, `--read-only` and
 `--password-stdin`, flattened into
 `Target { conn, database }` for `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `users` and `grants`, and taken
-alone by the four subcommands with
+alone by the six subcommands with
 no database to run in: `databases` lists the names `-d` takes, `ping` asks whether the
-server answers at all, `locks` reads the server's sessions rather than one database's, and
-`vars` the server's settings, so
+server answers at all, `locks`, `sessions` and `kill` read or end the server's sessions rather
+than one database's, and `vars` the server's settings, so
 none has a `-d` and passing one is a parse error
 (`databases_has_no_database_flag`, `ping_takes_a_connection_and_the_reachability_timeout`,
 `locks_takes_a_connection_and_no_database`, `vars_takes_an_optional_pattern_and_status`).
@@ -261,6 +262,19 @@ every host it has, and every account when absent. None of the three takes a `--l
 default `--timeout` to `DEFAULT_TIMEOUT_SECS`
 (`vars_takes_an_optional_pattern_and_status`,
 `users_and_grants_take_a_target_and_grants_an_optional_account`).
+**`sessions` and `kill <id>` are *Server activity*'s list and Kill** (`cli/sessions.md`; the
+runners under `cli/run.md`), both `ConnArgs` alone. `sessions` takes `OutputArgs` and `--timeout`
+at `DEFAULT_TIMEOUT_SECS`. `kill` takes the id as an `i64` positional — required, and a
+non-number is a parse error — `--query` to cancel the running statement and keep the session in
+place of ending it, `--yes`, and `--timeout`, which bounds reading the sessions and the kill. **It
+has no output flags**: what it did goes to stderr, so `--format` is a parse error and
+`output_args()` gives `None` (`kill_takes_an_id_and_defaults_to_the_session_without_yes`).
+`--yes`'s help says it cannot unlock a read-only connection, `exec`'s rule.
+**`--watch SECONDS` is `WatchArgs`, flattened into `statements`, `locks` and `sessions`** — the
+reads that change by the second — an `Option<u64>`, off unless given, through
+`at_least_one_second`, so `0` is refused as `--timeout`'s is. Every other command, `vars`
+included, has no such flag (`watch_is_on_locks_statements_and_sessions`). Its help says how each
+format is laid out and that `json` is not taken; the refusal is `cli/watch.rs`'s, not clap's.
 **`mcp` takes `McpTarget` — `-c`, `--url`, `--ai-data` and `-d`, and deliberately no
 `--password-stdin`.** Stdin is
 the MCP client's JSON-RPC stream, so a password read from it would be the client's first
@@ -319,7 +333,8 @@ until both names went in (`every_subcommand_routes_to_the_cli`) — and `mcp`, w
 the app's `--mcp-serve` above though both start the one server, and `export` after it,
 `dump` after that, `explain` after that, `compare` after that, `completions` after that,
 `import` after that, `statements`, `indexes`, `sizes` and `locks` after that, `sample` and
-`search` after those, and `vars`, `users` and `grants` after them.
+`search` after those, `vars`, `users` and `grants` after them, and `sessions` and `kill` after
+those.
 `schemaic.com` calls
 `run::main` without asking, so a missing name shows everywhere except through it. **That test
 and `the_help_text_names_every_subcommand` read the names off clap's `Command`**

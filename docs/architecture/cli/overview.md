@@ -1,12 +1,13 @@
 # `schemaic-cli`
 
 `schemaic-cli` — Schemaic without a window: `schemaic list` / `databases` / `ping` / `tables` /
-`describe` / `sample` / `search` / `statements` / `indexes` / `sizes` / `locks` / `vars` / `users` / `grants` / `query` / `explain` / `export` / `dump` / `compare` / `exec` / `import` / `mcp` / `version` / `completions` / `help`, so a person or an agent can run SQL against a saved connection with the app closed and without being
+`describe` / `sample` / `search` / `statements` / `indexes` / `sizes` / `locks` / `sessions` / `kill` / `vars` / `users` / `grants` / `query` / `explain` / `export` / `dump` / `compare` / `exec` / `import` / `mcp` / `version` / `completions` / `help`, so a person or an agent can run SQL against a saved connection with the app closed and without being
 handed a credential — or, with `--url`, against one given on the command line and never saved,
 for a container or CI job with no Schemaic setup (`cli/args.md`, `cli/run.md`). It also holds the **MCP server** (`mcp.rs`), which has two ways in — the
 app's `--mcp-serve` for the AI panel, and `schemaic mcp -c <conn>` for any MCP client. Its whole
 dependency list is `schemaic-core`, `schemaic-conn`, `schemaic-db`, `clap`, `clap_complete` (default features off, for `completions`), `serde_json`, `tokio`
-(with `io-util` and `io-std`, for that server's stdin/stdout loop) and `tokio-util` — **no
+(with `io-util` and `io-std`, for that server's stdin/stdout loop, and `signal`, for the Ctrl+C
+that ends `--watch`) and `tokio-util` — **no
 floem**, which is what splitting `schemaic-conn` out of `schemaic-app` was for. It is a **library** with two front ends, because the front ends differ per
 platform. On Linux and macOS the `schemaic` binary takes an argv branch into `run::main` before it
 builds a window, the shape `--mcp-serve` already had, so the CLI *is* the app's own executable —

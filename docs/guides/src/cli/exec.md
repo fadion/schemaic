@@ -116,3 +116,31 @@ Every write `exec` runs is added to the same write log as the app's own, `write_
 settings folder. A script is one line there: the file, how many statements ran, and the one that
 failed. Values in its SQL are masked unless **Keep values in the write log** is on in
 **Settings** › **Query**.
+
+## Ending a session
+
+`kill` ends one of the server's sessions — the one holding the lock everyone is waiting on, say.
+Find its id with [`sessions`](reading.md#looking-into-a-slow-server):
+
+```sh
+schemaic sessions -c prod
+schemaic kill 4127 -c prod --yes
+schemaic kill 4127 -c prod --query --yes
+```
+
+- *Ending a session* rolls back any transaction it has open, and its client sees the connection
+  drop.
+- *`--query`* cancels only the statement the session is running and keeps the session connected.
+  What happens to its open transaction depends on the engine: on MySQL and MariaDB it stays open;
+  on PostgreSQL it is left aborted, so its uncommitted work is lost either way. SQL Server has no
+  such kill, so there `--query` exits 2.
+
+Like `exec`'s questions, every kill needs `--yes`. Without it the command exits 3 and prints what
+would happen. On a connection marked **Read-only**, or with `--read-only`, it is refused (exit 3)
+and `--yes` doesn't help. Both refusals come before anything is sent.
+
+An id that isn't in the server's list of sessions right now exits 2. What was done is said on
+stderr. SQLite and DuckDB have no server sessions, so `kill` exits 2 there.
+
+The [MCP server](mcp.md) has no kill: an agent is told to send you to **Server activity** in the
+app instead.

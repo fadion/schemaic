@@ -154,9 +154,10 @@ schemaic statements -c prod --order mean --limit 10
 schemaic indexes -c prod -d shop
 schemaic sizes -c prod -d shop --indexes
 schemaic locks -c prod
+schemaic sessions -c prod --watch 5
 ```
 
-Four commands read what the app's [Performance](../schema/performance.md) view and
+Five commands read what the app's [Performance](../schema/performance.md) view and
 **Server activity** show. They only read: a fix they point to is yours to run.
 
 | Command      | What it lists                                                                    | Columns |
@@ -165,9 +166,10 @@ Four commands read what the app's [Performance](../schema/performance.md) view a
 | `indexes`    | Indexes unused since the counters were reset, exact duplicates, and indexes whose key starts another's | `table`, `index`, `problem`, `detail`, `bytes` |
 | `sizes`      | The largest tables, or with `--indexes` the largest indexes. `--limit` is 20 by default, up to 100 | `table`, `bytes`, `size`, `rows_estimate` (or `table`, `index`, `bytes`, `size`) |
 | `locks`      | The locks sessions hold and wait for, and who blocks whom                        | `session`, `state`, `kind`, `mode`, `object`, `blocked_by` |
+| `sessions`   | Who is connected, what each session is running, and who is waiting on whom      | `id`, `state`, `who`, `database`, `seconds`, `blocked_by`, `blocks`, `statement` |
 
 - *A database.* `indexes` and `sizes` look in one, so they need `-d` or a connection with its
-  own. `locks` is the whole server's and takes no `-d`.
+  own. `locks` and `sessions` are the whole server's and take no `-d`.
 - *Statement statistics have to be on.* `statements` reads `pg_stat_statements` on PostgreSQL,
   `performance_schema`'s digests on MySQL and MariaDB, and the database's Query Store on SQL
   Server ([what turning each on takes](mcp.md#performance-tools)). When the source is off it says
@@ -183,8 +185,29 @@ Four commands read what the app's [Performance](../schema/performance.md) view a
 - *Index sizes.* MySQL and MariaDB size indexes per table, not per index, so `sizes --indexes`
   exits 2 there, even on a database whose tables have only primary keys. DuckDB reports no sizes
   at all, so `sizes` exits 2 there, with or without `--indexes`.
-- *Locks.* SQLite and DuckDB have no server sessions, so `locks` exits 2 there. MariaDB lists only locks
-  someone is waiting on, and says so on stderr.
+- *Locks.* SQLite and DuckDB have no server sessions, so `locks` and `sessions` exit 2 there.
+  MariaDB lists only locks someone is waiting on, and says so on stderr.
+- *Sessions.* `state` is `Running`, `Blocked`, `Idle in txn` or `Idle`, and `seconds` is how long
+  the session has been in it. `who` is `user@host`. `statement` is only one that is running: an
+  idle session's last statement isn't shown. The command's own session is left out, and a list
+  with nobody else in it says so on stderr. The `id` is what
+  [`kill`](exec.md#ending-a-session) takes.
+
+### Watching
+
+```sh
+schemaic locks -c prod --watch 2
+schemaic statements -c prod --watch 30 --format jsonl >> statements.jsonl
+```
+
+`--watch` runs `locks`, `statements` or `sessions` again every so many seconds, counted from the
+end of one run to the start of the next, until you press <kbd>Ctrl</kbd>+<kbd>C</kbd>. That ends
+it with exit code 0. A run that fails ends it with that run's exit code.
+
+- `table` and `vertical` redraw the screen in place on a terminal. Redirected, the runs come one
+  after another.
+- `jsonl` and `csv` add one block per run, for piping into something that reads as it goes.
+- `json` is refused (exit 2): a second array isn't one JSON document. Use `jsonl`.
 
 ## Settings and accounts
 

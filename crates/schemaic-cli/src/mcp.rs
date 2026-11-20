@@ -1442,7 +1442,7 @@ pub fn tools_list(
             "name": "current_locks",
             "description": "The locks this server's sessions hold and wait for right now, and \
                             which sessions block which. Read-only: to end a session, tell the \
-                            user which one — Schemaic's Server Activity panel can kill it.",
+                            user which one — Schemaic's Server activity panel can kill it.",
             "inputSchema": { "type": "object", "properties": {} }
         }
     ]);
