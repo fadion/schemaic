@@ -1,7 +1,9 @@
 # `cli/mcp.rs`
 
 `cli/mcp.rs` — the **MCP (stdio) server**: newline-delimited JSON-RPC on stdin/stdout, and fourteen
-tools, none of which writes anything. It was `app/mcp.rs` until `schemaic mcp` needed it, and it
+tools, none of which writes anything — and, under `schemaic mcp` alone, the catalogue as resources
+and three prompts, in its submodules `cli/resources.rs` and `cli/prompts.rs` (their entries close
+this file). It was `app/mcp.rs` until `schemaic mcp` needed it, and it
 lives here so that the second way in is the same server rather than a copy of its gates —
 `schemaic-cli` cannot reach into `schemaic-app`, which depends on it. The fourteen (`run_query`,
 `explain`, `sample_rows`, `list_databases`, `list_schema`, `describe_table`, `search_objects`,
@@ -16,12 +18,22 @@ the gate enforces, and names the engine with `SqlDialect::engine_label()`. A har
 `SHOW TABLES`, so a model reasoning from the tool's own text spent turns on statements that could
 only come back as parser errors; `run_query_advertises_exactly_the_heads_its_gate_allows` walks
 every advertised head back through the gate.
-**Stdio and tools are the whole surface, on purpose.** There is no HTTP or SSE transport: over
+**Stdio is the whole transport, on purpose.** There is no HTTP or SSE transport: over
 stdio the server is a child of whatever spawned it, so who may talk to it is settled at the process
 boundary, where a socket would need an authentication scheme of its own and would be one more
-thing on the machine listening for connections. `initialize` declares `tools` as its only
-capability, and there are no MCP resources or prompts — few clients use either, and the tools
-already answer what they would carry; a `resources/list` or `prompts/list` is `-32601` (below).
+thing on the machine listening for connections. **What `initialize` declares depends on the
+host.** The panel's server declares `tools` alone and answers every `resources/…` and `prompts/…`
+method `-32601` (below), as it always has: the agent CLIs the panel launches are fenced by an
+allow-list of tool names (`ai_allowed_tools`, below), and a harness may let a resource through
+without checking it against that list. `schemaic mcp` declares `{tools, resources, prompts}` and
+answers them — `serve_on` serves the five methods only when **every** endpoint is
+`Host::Standalone`, as every one `serve_many`'s only caller builds is. Neither declares `subscribe` or
+`listChanged`: nothing here notices a schema change. **Resources and prompts do not go through
+`tools/call`, so neither is a way round a tool's gate**: each restates the tools' gates through
+the tools' own functions — the levels through `refusal_needing` (below), the hidden databases
+through `listed_databases`, the agent log through `record` — and a resource is read by the
+function its tool calls (`resources_and_prompts_are_standalone_only` pins both declarations and
+the panel's five `-32601`s).
 **Who started it is a type, `Host`, and it decides one tool.** `Host::Panel` is `schemaic
 --mcp-serve`, spawned by whichever agent CLI the AI panel launched, over the endpoint blob the
 app wrote — already tunnelled, and never on a command line (`ai.rs`'s entry has the plumbing).
@@ -44,10 +56,16 @@ data* level in Schemaic's connection settings instead
 for a `schemaic mcp --url` connection, which was never saved and so has no settings in Schemaic:
 its level is `--ai-data`'s, so `NO_DATA_ACCESS_URL` tells the model to ask for `--ai-data full`
 on the server's command line and a restart. Which of the two is the endpoint's
-`level_from_flag`, and **`refusal_on(endpoint, tool)` is the one place that reads it** — it
-wraps `refusal_for(tool, e.samples, e.schema, e.host)` and swaps the standalone advice for the
+`level_from_flag`, and **`refusal_on(endpoint, tool)` is the one place a tool's refusal reads
+it** — it is `refusal_needing(e, Needs::of(tool))`, which asks
+`refusal_by(needs, e.samples, e.schema, e.host)` and swaps the standalone advice for the
 URL's when the flag is set, so both call sites (`answer`, and `compare_schemas`' per-side check
-below) go through it and which field is passed as which argument is decided once. Only the
+below) go through it and which field is passed as which argument is decided once. **`Needs {
+rows, schema, panel }` is what anything served asks of a connection** — `Needs::of` reads a
+tool's `reads_row_data`, `reads_schema` and `needs_panel`, and a resource kind states its own —
+so a resource is refused by `refusal_needing` too, and gets the tool's refusal word for word,
+the `--ai-data` advice included (`cli/resources.rs`, below). `refusal_for(tool, …)`, the old
+entry point, is a test-only wrapper over `refusal_by` now. Only the
 advice changes: a level that allows rows refuses nothing, and a refusal for another reason
 (`NO_PANEL`) keeps its own words (`a_url_connections_withheld_rows_name_the_flag`, through the
 serve loop). Before it, only the start-up notice said `--ai-data`, and every per-call refusal
@@ -115,6 +133,12 @@ subject — `from <source_connection, else this connection>.<source_database>` �
 second whole catalogue, and a call reading prod's was logged as a call on dev alone, `grep prod`
 finding nothing (release review R1-L2-01, `a_comparisons_line_names_its_source`). The
 `source_database` is the argument as given, not the database the comparison resolved.
+**A `resources/read` or `prompts/get` is logged as a call is**, refusals included, under the
+connection it reached, else the default's — the method name (`resources::READ`, `prompts::GET`)
+standing where a tool's would, and `audit_entry` taking the URI or the prompt's name as the
+subject ahead of the `table` either may also carry, which the URI already holds. The listings —
+`resources/list`, `resources/templates/list`, `prompts/list` — are not logged, as `tools/list` is
+not.
 `record` reads `ui_state.json`'s `write_log_values` on every call, as `schemaic exec` does for
 the write log, and a failed append is a line on stderr, the server's log, never a failed call.
 **`Endpoint::audit_sink` is the seam that lets the record sites be tested**: an
@@ -150,7 +174,7 @@ about what *available* means (`the_listing_is_exactly_the_tools_offered`, at eve
 of the three). Nothing about the behaviour moved.
 Below `AiData::Full` the tool is **withheld, not
 merely refused**: `reads_row_data` is the one predicate both halves ask — `tools_list` leaves the
-tool out (through `offered`) and `refusal_for` turns a call to it away with `NO_DATA_ACCESS`,
+tool out (through `offered`) and `refusal_by` turns a call to it away with `NO_DATA_ACCESS`,
 which names the setting so the model asks the user for
 values instead of retrying. Listing `run_query` and denying the call is worse than not listing
 it — the CLI's `--allowedTools` withheld it while `tools/list` still advertised it, so the model
@@ -349,7 +373,10 @@ need `source_gate::production_code`'s brace-aware cut, and this crate is Floem-f
 dev-dependency on `schemaic-ui` would compile Floem into its tests, and a second copy of the walk
 is the thing `source_gate` exists to prevent. They read the file through
 `workspace_source("schemaic-cli/mcp.rs")`, which fails by name if the file moves again rather
-than scanning nothing.
+than scanning nothing. The whole-call gate (`no_database_read_is_awaited_without_a_deadline`)
+reads `cli/resources.rs` too, whose two catalogue reads the same serve loop waits on, each file
+with a floor of its own so a needle that stops matching in one is not hidden by the other; the
+token gates read `mcp.rs` alone, the resources building no token.
 **One process can serve several connections, and one connection is still the server it always
 was.** `serve_on` takes a slice of `Named { name, endpoint }`; `serve(endpoint)` wraps one —
 the panel's `--mcp-serve` path, which has one and always will — under `sole_name`, the
@@ -431,7 +458,8 @@ still ends it, said on stderr. **A method it does not implement is JSON-RPC's `-
 (`METHOD_NOT_FOUND`, "Method not found: <method>") when the request carries an id, and nothing
 at all for a notification. It was `{"result": {}}`, which reads as success: `resources/list`
 answered that way has no `resources`, and a strict client fails its own schema check and marks
-the whole server broken (`an_unknown_method_is_method_not_found`). **A line that is not a
+the whole server broken (`an_unknown_method_is_method_not_found`). Under the panel that still
+covers every `resources/…` and `prompts/…` method; standalone answers those five (above). **A line that is not a
 request is answered too**: one that does not parse is `-32700` and JSON that is not one object —
 a batch among it — is `-32600`, each with a null id (none could be read) and a note on stderr,
 and the session goes on. Both got no reply at all, so the client waited on its id to its own
@@ -442,9 +470,9 @@ not only the listing**, and that composition has tests of its own through the se
 `a_call_is_gated_by_its_own_level_not_the_others`, on an endpoint whose SQLite file does not
 exist so a call wrongly let through fails at once — because `refusal_for` alone was tested, and
 forcing `Host::Panel` or swapping the two levels at `refusal_for`'s call site (then in `answer`,
-now in `refusal_on`) kept the suite green. **The handshake speaks
+later in `refusal_on`, now in `refusal_needing`) kept the suite green. **The handshake speaks
 `2025-06-18` and `2024-11-05`** (`SUPPORTED_PROTOCOLS`, newest first). The newer one costs a
-stdio, tools-only server nothing: its breaking changes are HTTP's and the removal of batching,
+stdio server like this one nothing: its breaking changes are HTTP's and the removal of batching,
 and all it adds is optional. `2025-03-26` is left out on purpose — it *requires* accepting
 JSON-RPC batches, which this server does not. `negotiate_protocol` echoes a revision it speaks,
 and otherwise answers with **the newest it speaks that is not newer than the request** (our
@@ -716,3 +744,122 @@ hand `propose_sql` a policy directly, so until then nothing held which endpoint 
 `propose_sql`. The roadmap's "in the panel, opens the usual preview" was taken to mean the
 fenced block's *Insert* and *Run*, the panel's usual surface for SQL: there is no SQL preview
 modal, so no new app surface was added.
+
+## `cli/resources.rs`
+
+`cli/resources.rs` — the server's **resources**, the catalogue by URI, served by `schemaic mcp`
+alone (on disk it is `mcp/resources.rs`, a submodule of the server above). Three kinds,
+`ResourceKind::{Databases, Schema, Table}`, at `schemaic://<connection>/databases`,
+`schemaic://<connection>/<database>/schema` and `schemaic://<connection>/<database>/table/<table>`
+— a connection's database list, one database in full, one table's definition. **Every segment is
+percent-encoded** (`encode`: every byte but RFC 3986's unreserved ones), because a database or a
+table can be called anything, `/`, `?`, `#` and `%` included; `parse` reads a URI by how many
+segments it has rather than by a name a server could also use, so a database called `databases`
+is still a database (`a_uri_is_read_by_its_shape`, `a_uri_round_trips_whatever_the_names_hold`). An
+empty connection is the default, as a tool call naming none.
+**A resource does not go through `tools/call`, so the tools' gates are restated here — each
+through the function the tools use, never a copy.** Each kind states its own
+`reads_row_data`/`reads_schema` pair as an exhaustive match, `McpTool`'s reason: a new kind does
+not compile until it has answered. None reads rows; every one reads the catalogue. The pair goes
+into `Needs` (with `panel` false — a resource is read, not acted on) and through `refusal_needing`,
+the function `refusal_on` reaches for a tool, so a refused resource gets its tool's refusal word
+for word. `served_by` (test-only) names the tool whose function reads each — `list_databases`,
+`list_schema`, `describe_table` — and `a_resource_needs_what_its_tool_needs` holds the pair to it:
+the same `reads_schema`, no rows its tool does not read, and a tool that is not `needs_panel`,
+since a resource that needed less than its tool would be a way round the tool's gate.
+`a_refused_resource_gets_its_tools_refusal` compares the two refusals at all four level pairs.
+**Never under the panel**: `ResourceKind::offered` is `Host::Standalone` and no refusal, for the
+allow-list reason the server's entry gives (`no_resource_is_offered_in_the_panel`).
+**Read by the tool's function, on the same handle.** `serve` calls `list_databases`, `list_schema`
+and `describe_table` themselves on the endpoint's sealed `Db`, so nothing here runs SQL a tool
+couldn't, and the hidden set and the deadlines come with them. **The table's resource is
+`describe_table` with `samples` off whatever the level** — the resource holds no rows, and
+`sample_rows` stays a tool behind the row level. The flag `serve` passes is the kind's own
+`reads_row_data`, not a literal, so the declared pair and the read cannot disagree: turning a
+kind's samples on means changing its declared answer, which `a_resource_needs_what_its_tool_needs`
+then holds against its tool.
+**`resources/read`'s failures are JSON-RPC errors, not text**: `-32602` (`INVALID_PARAMS`) for a
+URI that is not one of ours; `-32002` (`RESOURCE_NOT_FOUND`, MCP's code) for a connection the
+server does not serve, the message naming those it does; `-32001` (`REFUSED`, in JSON-RPC's
+implementation-defined range) for a refusal by the levels, the message the tool's refusal; and
+`-32603` for a read that failed or timed out, with the tool's error text — which includes a
+database or table that does not exist, since that reaches the tool and comes back as its "not
+found" rather than as `-32002`. A body that was read is prefixed with `prompt::UNTRUSTED_NOTE`,
+and an error never is (`a_failed_resource_read_is_the_tools_error`, in `mcp.rs`). Every
+description — each listing entry's and each template's — ends with `prompt::RESOURCE_NOTE`,
+`TOOL_RESULT_NOTE`'s twin; the body carries `UNTRUSTED_NOTE` as well because a client may hand a
+resource to the model without its description. Server-supplied names in an entry's name and
+description are kept to one line (`inline_datum`;
+`an_entry_says_it_is_data_and_keeps_names_to_one_line`). **Every read is in the agent log,
+refusals included**, through `record`, under the connection the URI reached, else the default's,
+with the URI as its subject and the resource's database and table beside it
+(`a_read_is_logged_and_a_refusal_is_the_tools`).
+**`resources/list` is paged** (`list_page`): one list of every table of every database is the
+whole catalogue in one answer, and a server with fifty databases is the case the schema tools' own
+split exists for. It walks the connections in order — each one's database-list entry, then per
+listed database a schema entry and its tables — a page holding at most `PAGE` (100) entries and
+reading at most `TABLE_LISTS_PER_PAGE` (10) table lists, ending at a database's edge once it has
+read that many, so a server of many small databases answers each page in bounded time rather than
+being walked whole for its first hundred entries (`a_page_reads_a_bounded_number_of_table_lists`,
+`a_big_catalogue_comes_in_pages_that_add_up_to_it`). The databases are `listed_databases`' — the
+hidden ones left out, the default kept — and the tables `fetch_table_list`'s, a partition listed
+under its parent left out, each named by `table_label` with `needs_qualifier` as `list_schema`'s
+overview names them, which are the names `describe_table` resolves. **A failure passes one
+connection or database over rather than failing the page**: a connection whose databases cannot
+be listed keeps its database-list entry, which says why when read, and a database whose tables
+cannot be listed keeps its schema entry; a connection at *Schema context: None* lists nothing
+(`each_connection_is_listed_under_its_name_and_its_levels`). On a several-connection server each
+entry's name starts with its connection's. **The cursor is positional** — `c.d.t`, the
+connection, then `0` for its database list or `1 + i` for database `i`, then `0` for that
+database's schema or `1 + j` for table `j` — so a catalogue that changes between pages can skip or
+repeat an entry; a client that lists again sees it whole. One this server never gave out is
+`-32602`, and one past the end is the empty last page
+(`a_cursor_this_server_never_gave_is_refused`). `resources/templates/list` gives a template per
+kind some connection offers, and none where none is (`templates_follow_the_levels`).
+**The walk is generic over a `Catalogue` trait** — `Live` in production, `list_databases`' read
+and filter and the overview's table names; a `Fake` in the tests — because this crate's tests
+cannot open an in-memory SQLite: a `file:` name is refused outside `schemaic-db`'s own
+`cfg(test)` (`db/sqlite.md`). **`Live`'s two reads are bounded, and gated.** Both are tokenless
+and go through `with_deadline_abandoning`, the overview's reason (above), and
+`mcp_deadline_gate`'s whole-call gate reads this file beside `mcp.rs`, so a read added here bare
+fails it.
+
+## `cli/prompts.rs`
+
+`cli/prompts.rs` — the server's **prompts**, templates an MCP client offers its user, served by
+`schemaic mcp` alone (on disk `mcp/prompts.rs`). Three, as a type, `McpTool`'s reason —
+`McpPrompt`: `optimise_query {sql, database?}`, `review_table {table, database?}` and
+`explain_schema {database?}`, each gaining an optional `connection`, defaulting to the first, on a
+several-connection server. **A prompt is instructions about which tools to call, never an
+answer**: `prompts/get` reads nothing from the database, so what the tools it names return stays
+a tool result, behind the tools' own gates and the data note their descriptions carry. Its text
+says so again at the end (`every_prompt_says_tool_results_are_data`).
+**A prompt names only the tools its connection offers.** Each has its steps in order — `explain`,
+`describe_table`, `index_health`, `table_sizes` to optimise; `describe_table`, `index_health`,
+`table_sizes`, `sample_rows` to review; `list_schema`, `describe_table` to explain — and a step
+`refusal_on` refuses on the connection reached is left out of the text, so a model is never told
+to call what it would be refused: with rows withheld, `explain` and `sample_rows` drop out
+(`a_step_the_connection_withholds_is_left_out`). A prompt with no step left is refused with its
+**first** step's refusal, the tool's own words, as `-32001` — the first being the step the prompt
+is about. So at *Schema context: None* `explain_schema` is refused and missing from
+`prompts/list`, while `optimise_query` is still offered, `explain` reading no catalogue
+(`a_prompt_with_nothing_to_call_is_refused_as_its_tool`). `offered` is that question and
+`Host::Standalone`, as for a resource, and `prompts/list` is every prompt some connection offers
+(`the_listing_follows_the_levels_and_the_host`). `every_step_names_a_real_tool_and_nothing_else`
+holds the text to the steps both ways, so a renamed tool fails there rather than leaving a prompt
+that sends the model to nothing.
+**What the client passed cannot become instructions.** The only text a prompt interpolates is the
+client's — the statement, a table's or database's name, the connection's — and each is held in
+its place: a name is kept to one line and JSON-quoted (`quoted`, over `inline_datum`), so no quote
+or newline inside it can end it early, and the statement sits in `fenced_as("sql", …)`, a fence
+its own content cannot close (`arguments_cannot_break_out_of_their_place`). What the call itself
+named is said once — "Pass `"connection": …` and `"database": …` to every call" — while the
+endpoint's default database is named in the text but not imposed
+(`the_connection_and_database_are_passed_on`).
+**Its errors are `-32602`** for a missing or blank required argument, an unknown prompt, and a
+`connection` the server does not serve or that is not a string (`name_arg`'s rule) — the last
+being `-32002` for a resource, MCP's code for a resource that does not exist
+(`a_missing_required_argument_is_refused`). **Every `prompts/get` is in the agent log, refusals
+included**, through `record`, under the connection reached, else the default's, with the prompt's
+name as its subject and the arguments as given, so `optimise_query`'s `sql` is the line's SQL and
+masked as any is (`a_get_is_logged_refusals_included`).

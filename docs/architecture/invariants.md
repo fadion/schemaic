@@ -560,7 +560,11 @@ Re-introducing the anti-patterns these guard against is a regression:
   (`mcp::Endpoint::standalone`) — a saved one's level, a `--url` one's `--ai-data`'s, else
   `SchemaOnly`: an outside client has no attach gesture, so `OnRequest` sends it
   no rows, and a level never chosen reads as that default rather than as the app's startup
-  migration, whose legacy flag the CLI cannot see. And
+  migration, whose legacy flag the CLI cannot see. **Its resources and prompts answer to the same
+  levels without passing through `tools/call`**, so they restate the gate rather than inherit it:
+  a resource is refused by the function a tool's refusal comes from (`refusal_needing`), in the
+  tool's words, and holds no rows at any level — the table's is `describe_table` without its
+  sample — while a prompt names only the tools the connection offers (`cli/mcp.md`). And
   what is sent is kept honest at both ends: `result_shape` states out loud that no rows were sent,
   and `result_attachment` states the cap it applied.
   **Which of the two a path asks is itself a decision, and two paths had it wrong the same way.**

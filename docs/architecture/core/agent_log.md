@@ -26,7 +26,9 @@ up to the cut, under `"masked": true` (release review S5-L5-01,
 outside client of the user's choosing are different answers to "who asked?". `sql` is the
 statement the tool was given — `run_query`'s, `explain`'s or `propose_sql`'s, the last usually a
 write the model drafted — and empty for one that takes none; `subject` is what else the call
-named: a table, a search, or the other side of a comparison. An answered call is `ok`, with
+named: a table, a search, or the other side of a comparison. A `resources/read` or `prompts/get`
+on `schemaic mcp` is a line too, its method standing for the tool and its URI or prompt name as
+the subject (`cli/mcp.md`). An answered call is `ok`, with
 `rows` the count of rows it showed the agent where it showed any — `run_query`, `sample_rows`,
 `describe_table`'s samples — which is the row count the roadmap decided each line keeps, and
 which had been dropped without a word (release review R2-L8-04,

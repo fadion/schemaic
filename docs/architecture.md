@@ -63,6 +63,7 @@ MySQL and PostgreSQL legs, whose modules have no entries of their own. Three ent
 than one module and are named after the first: `ui/theme.md` (with `themes.rs`, `icons.rs`,
 `fonts.rs`, `sql_highlight.rs`), `ui/table_designer.md` (with `ddl_preview.rs`), and
 `core/ai-plumbing.md` and `core/ui-state-models.md`, which group small modules under one heading.
+`cli/mcp.md` closes with its two submodules' entries, `cli/resources.rs` and `cli/prompts.rs`.
 `schemaic-db`'s files are cut from one entry at its seams, so `db/connect.md`, `db/import.md` and
 `db/live-tests.md` are named for what they cover rather than for a module.
 

@@ -122,6 +122,47 @@ a connection whose level withholds it.
 
 The level is read when the server starts. If you change it, restart the server from your client.
 
+## Attaching the schema
+
+Besides tools, `schemaic mcp` offers the catalogue as resources, which a client can list and let
+you attach to a conversation yourself. The app's own [AI assistant](../ai/README.md) doesn't
+offer them.
+
+| Resource                                           | What it holds                                   |
+|----------------------------------------------------|-------------------------------------------------|
+| `schemaic://<connection>/databases`                | The connection's databases, its default marked  |
+| `schemaic://<connection>/<database>/schema`        | Every table in one database, with its columns, keys and foreign keys |
+| `schemaic://<connection>/<database>/table/<table>` | One table's definition, its indexes and foreign keys |
+
+- *Names are percent-encoded*, so a space is `%20` and a `/` inside a name is `%2F`. Leave the
+  connection out (`schemaic:///databases`) for the first one served.
+- *They never hold rows.* A table's resource is `describe_table` without its sample rows; rows
+  stay behind `sample_rows` and **Let it read data**.
+- *They follow the same settings as the tools.* Databases you've hidden in the schema tree are left
+  out of the list, and every read is recorded in the [agent log](#the-agent-log).
+
+The list covers every table in every database, so on a large server the client fetches it a page
+at a time.
+
+## Prompts
+
+The server also offers three prompts — ready-made requests a client lets you pick, often as a
+slash command:
+
+| Prompt           | Arguments                         | Asks the assistant to                                        |
+|------------------|-----------------------------------|--------------------------------------------------------------|
+| `optimise_query` | `sql`, optionally `database`      | Read the query's plan and tables, and propose a faster version with any index it needs |
+| `review_table`   | `table`, optionally `database`    | Review the table's keys, types, indexes and foreign keys, with the DDL for each change |
+| `explain_schema` | optionally `database`             | Explain the database's main entities, how they relate and how to join them |
+
+With [several connections](#serving-several-connections), each also takes `connection`; without
+it, the prompt is for the first `-c`. Without `database`, it's the connection's default.
+
+A prompt reads nothing itself: it tells the assistant which tools to call. It names only the tools
+the connection's **AI data access** allows, so below **Let it read data**, `optimise_query`
+doesn't ask for `explain` and `review_table` doesn't ask for `sample_rows`. The changes
+`optimise_query` and `review_table` suggest come back as DDL for you to run.
+
 ## Performance tools
 
 `top_statements`, `index_health`, `table_sizes` and `current_locks` let the agent look into a slow
@@ -154,7 +195,9 @@ view.
 Every call an agent makes to these tools is recorded in `agent_log.jsonl`, in the settings folder
 beside the [write log](exec.md#the-write-log). That covers the app's own
 [AI assistant](../ai/README.md) as well as `schemaic mcp`, and calls that were refused. It's on
-for every connection, a `--url` one included, under its name.
+for every connection, a `--url` one included, under its name. Reading a
+[resource](#attaching-the-schema) or fetching a [prompt](#prompts) is recorded the same way, the
+line naming the resource or prompt.
 
 Each line is one call: when it was made, the connection and database, the tool and the table or
 search it named, whether it came from the panel (`panel`) or `schemaic mcp` (`mcp`), and whether

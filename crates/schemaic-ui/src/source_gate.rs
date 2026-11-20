@@ -919,7 +919,19 @@ mod mcp_deadline_gate {
     /// needle that stops matching must not read as a clean file.
     #[test]
     fn no_database_read_is_awaited_without_a_deadline() {
-        let body = mcp_rs();
+        // **And the resources' two, in the submodule that serves them** — the
+        // same serve loop waits on them. Each file keeps its own floor, so a
+        // needle that stops matching in one is not hidden by the other.
+        for (file, floor) in [("mcp.rs", 6), ("mcp/resources.rs", 2)] {
+            unwrapped_reads(file, floor);
+        }
+    }
+
+    /// [`no_database_read_is_awaited_without_a_deadline`] over one file of the
+    /// server: every awaited `db.…()` read inside a deadline wrapper, and at
+    /// least `floor` of them found.
+    fn unwrapped_reads(file: &str, floor: usize) {
+        let body = super::workspace_source(&format!("schemaic-cli/{file}"));
         let mut checked = 0usize;
         let mut offenders: Vec<String> = Vec::new();
         let mut from = 0usize;
@@ -948,7 +960,7 @@ mod mcp_deadline_gate {
             if !wrapped {
                 let line = 1 + before.bytes().filter(|c| *c == b'\n').count();
                 let text = body[at..].split('\n').next().unwrap_or_default();
-                offenders.push(format!("mcp.rs:{line}: {}", text.trim()));
+                offenders.push(format!("{file}:{line}: {}", text.trim()));
             }
         }
         // **Six, down from seven, and the seventh was not deleted — it moved.**
@@ -961,9 +973,9 @@ mod mcp_deadline_gate {
         // the same reason, and only after checking the read still has a gate
         // wherever it went.
         assert!(
-            checked >= 6,
-            "the needle stopped matching: {checked} database reads found, and mcp.rs \
-             has at least six — a gate that scans nothing reports success"
+            checked >= floor,
+            "the needle stopped matching: {checked} database reads found, and {file} \
+             has at least {floor} — a gate that scans nothing reports success"
         );
         assert!(
             offenders.is_empty(),

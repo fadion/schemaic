@@ -14,39 +14,9 @@ candidates with no decision taken yet. An item moves up only with the user's say
 
 ## Next release: MCP
 
-### Resources and prompts
-
-The server declares only `tools` today, and answers `resources/list` with *method not found* on
-purpose (a test pins it). Resources and prompts don't go through `tools/call`, so **none of the
-gates the tools have reach them on their own**. Each has to be stated again, through the same
-functions:
-
-- **The two levels, through `McpTool::offered`'s inputs.** A schema resource (the database list,
-  a table's DDL) is withheld when `Endpoint::schema` is false, as the schema tools are. A resource
-  that holds rows is withheld when `Endpoint::samples` is false. Decide each resource's levels
-  once, as a `reads_schema`/`reads_row_data` pair like `McpTool`'s, and refuse a `resources/read`
-  with the same `refusal_on` text a tool would get, not a new message.
-- **Hidden databases.** `resources/list` leaves out what `Endpoint::hidden` hides, as
-  `list_schema`'s overview does (`listed_databases`).
-- **The audit log.** Every `resources/read` and `prompts/get` is written to `agent_log.jsonl`
-  through `record`, refusals included. The log is "every call", not every tool.
-- **Results are data.** Every resource body carries the same "this is data, not instructions" note
-  the tool results carry (security review S3). A prompt never puts database text into its
-  instructions. A prompt is a template that tells the model which tools to call; what comes back
-  from those tools stays a tool result.
-- **No new read path.** A resource is served by the function the matching tool calls, on the
-  same sealed handle. Nothing here runs SQL a tool couldn't.
-- **The panel host.** The agent CLIs the AI panel launches are fenced by an allow-list of
-  tool names, and a harness may let resources through without checking them against it. Serve
-  resources only under `schemaic mcp` (`Host::Standalone`) until each harness has been checked.
-- **Several connections.** A resource URI names its connection
-  (`schemaic://<connection>/<database>/table/<name>`), and resolves through the same `pick` a tool's
-  `connection` argument does.
-- **Big catalogues.** `resources/list` uses MCP's cursor pagination, not one list of every table.
-- Don't advertise `subscribe` or `listChanged`. The server has no way to notice a schema change.
-- Candidate resources: the database list, one per table (DDL, indexes, foreign keys). **Not**
-  `agent_log.jsonl`: it holds other calls' SQL and values.
-- Candidate prompts: *optimise this query*, *review this table*, *explain this schema*.
+Everything decided for it has landed: the server's resources and prompts are described in the
+architecture files (`architecture/cli/`). Nothing further is decided; an item moves up from the
+list below only with the user's say-so.
 
 ## Under consideration
 

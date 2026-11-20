@@ -54,6 +54,16 @@
 //! Either way the endpoint is a structured `schemaic_db::Db` handle — no
 //! credential URL is involved — and it lives in this crate rather than the app's
 //! so the second way in is the same server, not a copy of its gates.
+//!
+//! **Resources and prompts are served standalone only** ([`resources`],
+//! [`prompts`]). They do not go through `tools/call`, so each restates the
+//! tools' gates through the same functions — the levels ([`refusal_by`]), the
+//! hidden databases, the agent log ([`record`]) — and a resource is read by the
+//! function its tool calls. Under the panel the methods are not served at all:
+//! a harness's tool allow-list may not cover them.
+
+mod prompts;
+mod resources;
 
 use std::collections::HashSet;
 
@@ -579,6 +589,12 @@ where
     // What `initialize` agreed on. The oldest until then: a client that lists
     // tools before the handshake gets nothing it might not understand.
     let mut protocol = SUPPORTED_PROTOCOLS[SUPPORTED_PROTOCOLS.len() - 1];
+    // Resources and prompts are served only when every connection is
+    // `schemaic mcp`'s ([`resources::ResourceKind::offered`]); the panel's
+    // server answers them *method not found*, as it always has.
+    let standalone = endpoints
+        .iter()
+        .all(|n| n.endpoint.host == Host::Standalone);
     loop {
         // **Bytes, then UTF-8, one line at a time.** `lines()` returns an
         // error for a line that is not UTF-8, and `while let Ok(Some(..))`
@@ -631,6 +647,42 @@ where
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(json!({}));
+
+        // Resources and prompts: standalone only, each method answering a
+        // result or a JSON-RPC error of its own.
+        if standalone {
+            let answered = match method {
+                "resources/list" => Some(
+                    resources::list_page(
+                        endpoints,
+                        params.get("cursor").and_then(Value::as_str),
+                        &resources::Live,
+                    )
+                    .await
+                    .map_err(|e| (resources::INVALID_PARAMS, e)),
+                ),
+                "resources/templates/list" => Some(Ok(resources::templates(endpoints))),
+                "resources/read" => Some(Box::pin(resources::read(endpoints, &params)).await),
+                "prompts/list" => Some(Ok(prompts::listing(endpoints))),
+                "prompts/get" => Some(prompts::get(endpoints, &params)),
+                _ => None,
+            };
+            if let Some(answered) = answered {
+                let Some(id) = id else { continue };
+                let msg = match answered {
+                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                    Err((code, message)) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": code, "message": message }
+                    }),
+                };
+                let _ = stdout.write_all(format!("{msg}\n").as_bytes()).await;
+                let _ = stdout.flush().await;
+                continue;
+            }
+        }
 
         let result: Option<Value> = match method {
             "initialize" => {
@@ -638,9 +690,16 @@ where
                     req.pointer("/params/protocolVersion")
                         .and_then(|v| v.as_str()),
                 );
+                // Never `subscribe` or `listChanged`: nothing here notices a
+                // schema change.
+                let capabilities = if standalone {
+                    json!({ "tools": {}, "resources": {}, "prompts": {} })
+                } else {
+                    json!({ "tools": {} })
+                };
                 Some(json!({
                     "protocolVersion": protocol,
-                    "capabilities": { "tools": {} },
+                    "capabilities": capabilities,
                     "serverInfo": { "name": "schemaic", "version": env!("CARGO_PKG_VERSION") }
                 }))
             }
@@ -1029,18 +1088,46 @@ const NO_PANEL: &str = "Refused: propose_table_change and propose_sql hand their
      user instead — list_schema and describe_table have the table's current definition.";
 
 /// The refusal a tool call earns from the connection's levels and the host,
-/// if any. Pure, so the gate is unit-tested without a live endpoint.
+/// if any. Pure, so the gate is unit-tested without a live endpoint; the
+/// server itself asks [`refusal_on`], which reaches the same [`refusal_by`].
+#[cfg(test)]
 fn refusal_for(tool: McpTool, reads_data: bool, schema: bool, host: Host) -> Option<&'static str> {
-    if !reads_data && tool.reads_row_data() {
+    refusal_by(Needs::of(tool), reads_data, schema, host)
+}
+
+/// What something the server serves needs of a connection — a tool's three
+/// answers, or a resource's ([`resources::ResourceKind`]). One shape, so a
+/// resource is refused by the same function, in the same words, as the tool
+/// that serves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Needs {
+    rows: bool,
+    schema: bool,
+    panel: bool,
+}
+
+impl Needs {
+    fn of(tool: McpTool) -> Needs {
+        Needs {
+            rows: tool.reads_row_data(),
+            schema: tool.reads_schema(),
+            panel: tool.needs_panel(),
+        }
+    }
+}
+
+/// [`refusal_for`] for anything with [`Needs`].
+fn refusal_by(needs: Needs, reads_data: bool, schema: bool, host: Host) -> Option<&'static str> {
+    if !reads_data && needs.rows {
         return Some(match host {
             Host::Panel => NO_DATA_ACCESS,
             Host::Standalone => NO_DATA_ACCESS_STANDALONE,
         });
     }
-    if host != Host::Panel && tool.needs_panel() {
+    if host != Host::Panel && needs.panel {
         return Some(NO_PANEL);
     }
-    (!schema && tool.reads_schema()).then_some(NO_SCHEMA_ACCESS)
+    (!schema && needs.schema).then_some(NO_SCHEMA_ACCESS)
 }
 
 /// [`refusal_for`] on endpoint `e` — what every call site asks, so which
@@ -1048,7 +1135,12 @@ fn refusal_for(tool: McpTool, reads_data: bool, schema: bool, host: Host) -> Opt
 /// `--ai-data` ([`Endpoint::level_from_flag`]) changes the data refusal's
 /// advice to [`NO_DATA_ACCESS_URL`], and nothing else.
 pub(crate) fn refusal_on(e: &Endpoint, tool: McpTool) -> Option<&'static str> {
-    match refusal_for(tool, e.samples, e.schema, e.host) {
+    refusal_needing(e, Needs::of(tool))
+}
+
+/// [`refusal_on`] for anything with [`Needs`].
+fn refusal_needing(e: &Endpoint, needs: Needs) -> Option<&'static str> {
+    match refusal_by(needs, e.samples, e.schema, e.host) {
         Some(NO_DATA_ACCESS_STANDALONE) if e.level_from_flag => Some(NO_DATA_ACCESS_URL),
         why => why,
     }
@@ -1567,7 +1659,15 @@ fn audit_entry(
             None => format!("from {side}"),
         }
     });
-    let subject = arg("table").or(arg("query")).or(compared.as_deref());
+    // A resource read names its URI, a prompt its name — ahead of the table
+    // either may also carry, which the URI already holds.
+    let addressed = matches!(name, resources::READ | prompts::GET)
+        .then(|| arg("uri").or(arg("prompt")))
+        .flatten();
+    let subject = addressed
+        .or(arg("table"))
+        .or(arg("query"))
+        .or(compared.as_deref());
     entry(
         caller,
         connection,
@@ -3616,14 +3716,14 @@ mod tests {
     }
 
     /// **A method this server does not implement is `-32601`, not `{}`.** An
-    /// empty result reads as success: a client that asks `resources/list`
-    /// gets an object with no `resources` in it and fails its own schema check,
-    /// marking the whole server broken. Standalone, any client can connect.
-    /// A notification (no id) still gets nothing at all.
+    /// empty result reads as success: a client that asks `completion/complete`
+    /// gets an object with nothing it expects in it and fails its own schema
+    /// check, marking the whole server broken. Standalone, any client can
+    /// connect. A notification (no id) still gets nothing at all.
     #[tokio::test]
     async fn an_unknown_method_is_method_not_found() {
         let got = exchange(
-            b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/list\"}\n\
+            b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"completion/complete\"}\n\
               {\"jsonrpc\":\"2.0\",\"method\":\"notifications/whatever\"}\n\
               {\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}\n",
         )
@@ -3634,6 +3734,83 @@ mod tests {
         assert!(got[0].get("result").is_none(), "{}", got[0]);
         assert_eq!(got[1]["id"], 8);
         assert_eq!(got[1]["result"], serde_json::json!({}));
+    }
+
+    /// **The panel's server serves no resources and no prompts**, and does not
+    /// declare them: the agent CLIs it runs under are fenced by an allow-list
+    /// of tool names, and a harness may let a resource through unchecked.
+    /// Standalone declares both — and neither `subscribe` nor `listChanged`,
+    /// since nothing here notices a schema change.
+    #[tokio::test]
+    async fn resources_and_prompts_are_standalone_only() {
+        let init = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
+        let panel = unreachable(true, true, super::Host::Panel);
+        let mut input = init.to_vec();
+        for (i, m) in [
+            "resources/list",
+            "resources/templates/list",
+            "resources/read",
+            "prompts/list",
+            "prompts/get",
+        ]
+        .iter()
+        .enumerate()
+        {
+            input.extend(
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"{m}\"}}\n",
+                    i + 2
+                )
+                .bytes(),
+            );
+        }
+        let got = exchange_on(&panel, &input).await;
+        assert_eq!(
+            got[0]["result"]["capabilities"],
+            serde_json::json!({ "tools": {} })
+        );
+        for g in &got[1..] {
+            assert_eq!(g["error"]["code"], -32601, "{g}");
+        }
+
+        let standalone = unreachable(true, true, super::Host::Standalone);
+        let got = exchange_on(
+            &standalone,
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n\
+              {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/list\"}\n\
+              {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/templates/list\"}\n\
+              {\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/read\",\"params\":{\"uri\":\"x\"}}\n",
+        )
+        .await;
+        assert_eq!(
+            got[0]["result"]["capabilities"],
+            serde_json::json!({ "tools": {}, "resources": {}, "prompts": {} })
+        );
+        assert_eq!(got[1]["result"]["prompts"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            got[2]["result"]["resourceTemplates"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(got[3]["error"]["code"], -32602, "{}", got[3]);
+    }
+
+    /// **A resource is read by its tool's function, on a SQLite file.** The
+    /// file does not exist, so the read fails the way `list_databases` would —
+    /// with the tool's error, as a JSON-RPC error, and the data note never
+    /// wrapped round a failure.
+    #[tokio::test]
+    async fn a_failed_resource_read_is_the_tools_error() {
+        let e = unreachable(true, true, super::Host::Standalone);
+        let got = exchange_on(
+            &e,
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"schemaic://only/main/table/t\"}}\n",
+        )
+        .await;
+        assert_eq!(got[0]["error"]["code"], -32603, "{}", got[0]);
+        assert!(got[0].get("result").is_none());
     }
 
     /// **A line that is not a request is answered, not swallowed.** A
