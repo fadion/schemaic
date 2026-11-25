@@ -1813,7 +1813,7 @@ pub(crate) async fn run_ddl(
     // name is changed (`ddl::unshadow`).
     use crate::DdlCause;
     let unshadow = schemaic_core::ddl::unshadow;
-    let fail = |at: usize, cause: DdlCause| crate::DdlError {
+    let fail = move |at: usize, cause: DdlCause| crate::DdlError {
         cause: match cause {
             DdlCause::Server(m) => DdlCause::Server(unshadow(&m)),
             DdlCause::DanglingForeignKey { row } => DdlCause::DanglingForeignKey {
@@ -1832,7 +1832,6 @@ pub(crate) async fn run_ddl(
     if stmts.is_empty() {
         return Ok(());
     }
-    let conn = tokio::task::block_in_place(|| open(db)).map_err(|e| fail(0, server(&e)))?;
 
     // **Stop reaches a statement already running.** The preview offers Stop for
     // SQLite — `ddl_rolls_back_as_a_whole(Sqlite)` is true, so the footer's only
@@ -1846,19 +1845,25 @@ pub(crate) async fn run_ddl(
     // statement in a `select!` with `kill_query`, PostgreSQL's with
     // `cancel.cancelled()`.
     //
-    // Same shape as [`run_script`] a hundred lines above, and simpler because
-    // the connection is already open here: the handle is taken before the
-    // blocking section rather than handed out of it. `get_interrupt_handle` is
-    // the direct analogue of `KILL QUERY` and needs no second connection.
+    // Same shape as [`run_script`] a hundred lines above: the blocking half
+    // opens the connection and hands its interrupt handle out, and an async
+    // watcher fires it when the token trips. `get_interrupt_handle` is the
+    // direct analogue of `KILL QUERY` and needs no second connection.
+    let (handle_tx, handle_rx) = tokio::sync::oneshot::channel::<rusqlite::InterruptHandle>();
     let watcher = {
-        let (cancel, handle) = (cancel.clone(), conn.get_interrupt_handle());
+        let cancel = cancel.clone();
         tokio::spawn(async move {
+            let Ok(handle) = handle_rx.await else { return };
             cancel.cancelled().await;
             handle.interrupt();
         })
     };
+    let (db, stmts, worker_cancel) = (db.clone(), stmts.to_vec(), cancel.clone());
 
-    let out = tokio::task::block_in_place(|| {
+    let work = move || {
+        let cancel = worker_cancel;
+        let conn = open(&db).map_err(|e| fail(0, server(&e)))?;
+        let _ = handle_tx.send(conn.get_interrupt_handle());
         if cancel.is_cancelled() {
             return Err(fail(0, DdlCause::Cancelled));
         }
@@ -1984,7 +1989,22 @@ pub(crate) async fn run_ddl(
                 }
             }
         }
-    });
+    };
+    // **`block_in_place` panics on a current-thread runtime**, which is what
+    // the headless front ends run (`schemaic apply`): there the plan goes to a
+    // blocking thread, `run_script`'s answer, so the deadline's timer and the
+    // cancel watcher keep running beside it. The app's multi-thread runtime
+    // keeps the original shape.
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    let out = match Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| {
+            Err(fail(
+                0,
+                DdlCause::Server(format!("the DDL runner stopped unexpectedly: {e}")),
+            ))
+        }),
+    };
     // A plan that finished normally leaves the watcher parked on a token that
     // will never trip — `run_script`'s reason, verbatim.
     watcher.abort();

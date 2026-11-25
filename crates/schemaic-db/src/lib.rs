@@ -4745,7 +4745,11 @@ mod tests {
     /// the GUI and the headless `apply` both reach a runner only through it.
     /// On SQLite the server runner refuses before any I/O and the in-database
     /// one runs, so one engine tells the two routes apart.
-    #[tokio::test(flavor = "multi_thread")]
+    ///
+    /// **On a current-thread runtime**, the headless front ends' — where
+    /// SQLite's runner once called `block_in_place` and panicked, which a
+    /// multi-thread test of this would not have seen.
+    #[tokio::test]
     async fn run_planned_dispatches_on_the_plans_runner() {
         use schemaic_core::ddl::DdlRunner;
         let db = Db::from_parts(

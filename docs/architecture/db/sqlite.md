@@ -86,12 +86,19 @@ the whole table, so on a multi-million-row table the modal could not be dismisse
 covered the workspace for the length of the copy with the button still reading Stop. On a
 **single-statement** plan it was worse than a hang: the token is checked *before* each statement,
 so a Stop arriving during the only statement was never seen and the plan ran on to its `COMMIT`.
-It now takes `get_interrupt_handle` off the connection before entering the blocking section —
-simpler than `run_script`'s, which has to hand the handle back *out* because it opens its
-connection inside — with an async watcher that fires it when the token trips. An interrupt
+It now hands `get_interrupt_handle` to an async watcher that fires it when the token trips. An interrupt
 surfaces as an ordinary `rusqlite` error, so the token is what tells the two apart: reporting
 `SQLITE_INTERRUPT` as a failure would name the user's own Stop as a fault in their plan. The pin
 is `a_stopped_plan_interrupts_the_statement_rather_than_waiting_for_it`.
+**And it met `run_script`'s panic once `schemaic apply` ran it.** It opened its connection
+first and then ran the plan under an unconditional `block_in_place`, so on the CLI's
+current-thread runtime every `schemaic apply` against a SQLite file panicked. It now takes
+`run_script`'s whole shape: the connection is opened *inside* the blocking closure, its interrupt
+handle sent out to the watcher over a oneshot, and the closure runs under `block_in_place` on a
+multi-thread runtime and on `spawn_blocking` on any other, a runner that panics there being a
+`DdlError` at statement 0 saying so. The pin is `lib.rs`'s
+`run_planned_dispatches_on_the_plans_runner`, back on the default current-thread
+`#[tokio::test]`, where it reproduced the panic. DuckDB's runner was on `spawn_blocking` already.
 **A long read blocks a write here, and on neither other engine** — SQLite takes one
 write lock over the whole file, so a whole-table export or import holds a write off until it
 finishes. Measured against a real 53 MB file in rollback-journal mode (`journal_mode = delete`,
