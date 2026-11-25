@@ -50,8 +50,9 @@ const AFTER_HELP: &str = concat!(
     "  2  A usage error, or a connection, file or table that is not there; nothing was sent.\n",
     "     Or a statistics source that is off, or something this engine does not have\n",
     "     (sessions, accounts, status counters) or a server read it cannot make\n",
-    "  3  A guard refused: not a read, a read-only connection, no --yes, or no CLI access; \
-     nothing was sent. Or the connection's settings or session refused it (init SQL, \
+    "  3  A guard refused: not a read, a read-only connection, no --yes, a destructive step \
+     apply was not told to allow, or no CLI access; nothing was changed (apply has read both \
+     databases by then). Or the connection's settings or session refused it (init SQL, \
      transport, MySQL sql_mode, a read-only PostgreSQL path); your statement never ran\n",
     "  4  The server or the connection failed; retrying may work\n",
     "  5  A write timed out after it was sent and may have been applied; check before retrying\n",
@@ -465,6 +466,44 @@ pub enum Command {
         #[arg(long, default_value_t = COMPARE_TIMEOUT_SECS, value_parser = at_least_one_second())]
         timeout: u64,
     },
+    /// Apply the plan `schemaic compare` prints: make one database's
+    /// structure match another's.
+    ///
+    /// Takes compare's arguments, reads both databases afresh and prints the
+    /// plan to stdout before anything runs. Nothing runs without --yes, and
+    /// each object a destructive step touches (the `destructive:` lines) has
+    /// to be named with --allow-destructive. A read-only connection is
+    /// refused. If it fails, running it again is safe: it compares afresh and
+    /// plans only what is still missing.
+    Apply {
+        /// The saved connection holding the database to change.
+        #[arg(short = 'c', long, env = "SCHEMAIC_CONNECTION")]
+        connection: String,
+        /// The database to change. Defaults to the connection's own.
+        #[arg(short = 'd', long, env = "SCHEMAIC_DATABASE", value_parser = non_blank)]
+        database: Option<String>,
+        /// The connection holding the database to match. Defaults to -c's.
+        #[arg(long)]
+        source_connection: Option<String>,
+        /// The database to match. Defaults to the source connection's own.
+        #[arg(long, value_parser = non_blank)]
+        source_database: Option<String>,
+        /// Only this table or view, and the triggers on it (`orders`, or
+        /// `sales.orders` outside the default schema). Repeat for more.
+        #[arg(short = 't', long = "table")]
+        tables: Vec<String>,
+        /// Consent to the destructive steps on one object, named as the
+        /// plan's `destructive:` lines name it. Repeat for each.
+        #[arg(long = "allow-destructive", value_name = "OBJECT")]
+        allow_destructive: Vec<String>,
+        /// Run the plan. Without it the plan is printed and nothing runs.
+        #[arg(long)]
+        yes: bool,
+        /// Seconds before running the plan is stopped — an hour by default.
+        /// Reading the two databases has compare's two minutes.
+        #[arg(long, default_value_t = EXPORT_TIMEOUT_SECS, value_parser = at_least_one_second())]
+        timeout: u64,
+    },
     /// Run a statement that writes.
     Exec {
         #[command(flatten)]
@@ -726,12 +765,13 @@ impl Command {
             | Command::Explain { output, .. }
             | Command::Exec { output, .. } => Some(output),
             // `export` writes its rows to a file, in its own `--format`.
-            // `compare` prints a script, not rows.
+            // `compare` and `apply` print a script, not rows.
             // `kill` prints no rows: what it did goes to stderr.
             Command::Export { .. }
             | Command::Kill { .. }
             | Command::Dump { .. }
             | Command::Compare { .. }
+            | Command::Apply { .. }
             | Command::Import { .. }
             | Command::Mcp { .. }
             | Command::Version
@@ -1136,6 +1176,7 @@ pub fn wants_cli(argv: &[String]) -> bool {
                 | "export"
                 | "dump"
                 | "compare"
+                | "apply"
                 | "exec"
                 | "import"
                 | "mcp"
@@ -2167,6 +2208,67 @@ mod tests {
                 .output_args()
                 .is_none()
         );
+    }
+
+    /// **`apply` takes compare's arguments**, so the command that showed a
+    /// plan becomes the one that runs it by changing its name — plus the two
+    /// answers it needs, which default to *no*.
+    #[test]
+    fn apply_takes_compares_arguments_and_defaults_to_running_nothing() {
+        let cli = parse(&[
+            "schemaic",
+            "apply",
+            "-c",
+            "prod",
+            "-d",
+            "shop",
+            "--source-database",
+            "shop_staging",
+            "-t",
+            "orders",
+            "--allow-destructive",
+            "old",
+            "--allow-destructive",
+            "sales.logs",
+            "--yes",
+        ])
+        .unwrap();
+        let Command::Apply {
+            connection,
+            database,
+            source_connection,
+            source_database,
+            tables,
+            allow_destructive,
+            yes,
+            timeout,
+        } = cli.command
+        else {
+            panic!("expected an apply");
+        };
+        assert_eq!(connection, "prod");
+        assert_eq!(database.as_deref(), Some("shop"));
+        assert_eq!(source_connection, None);
+        assert_eq!(source_database.as_deref(), Some("shop_staging"));
+        assert_eq!(tables, ["orders"]);
+        assert_eq!(allow_destructive, ["old", "sales.logs"]);
+        assert!(yes);
+        assert_eq!(timeout, EXPORT_TIMEOUT_SECS);
+
+        let Command::Apply {
+            allow_destructive,
+            yes,
+            ..
+        } = parse(&["schemaic", "apply", "-c", "1", "--source-connection", "2"])
+            .unwrap()
+            .command
+        else {
+            panic!("expected an apply");
+        };
+        assert!(allow_destructive.is_empty() && !yes);
+        let err = parse(&["schemaic", "apply", "-c", "1", "--password-stdin"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        assert!(wants_cli(&argv(&["schemaic", "apply"])));
     }
 
     #[test]

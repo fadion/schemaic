@@ -64,8 +64,8 @@ password from a pipe instead: `cat pw.txt | schemaic ping -c prod --password-std
 ## A connection without saving it
 
 In a container or a CI job, where Schemaic isn't set up, give the connection with `--url` (or
-`SCHEMAIC_URL`) in place of `-c`. Every command that takes `-c` takes it, except `compare`,
-which needs saved connections. `mcp` takes it too, with its own rules — see
+`SCHEMAIC_URL`) in place of `-c`. Every command that takes `-c` takes it, except `compare` and
+`apply`, which need saved connections. `mcp` takes it too, with its own rules — see
 [Without a saved connection](mcp.md#without-a-saved-connection).
 
 ```sh
@@ -125,6 +125,7 @@ SCHEMAIC_PASSWORD="$DB_PASSWORD" schemaic query "SELECT 1" --url "mysql://app@db
 | `export`     | Streams a read's whole result into a file                                    |
 | `dump`       | Writes a database's tables to a `.sql` file that recreates them              |
 | `compare`    | Prints the SQL that would make one database's structure match another's      |
+| `apply`      | Runs that SQL, once you've named what it destroys                            |
 | `exec`       | Runs one statement that writes, or a whole `.sql` script with `--script`     |
 | `import`     | Loads a CSV, TSV, JSON or Excel file into an existing table                  |
 | `mcp`        | Serves a connection to an AI agent over MCP                                  |
@@ -133,7 +134,7 @@ SCHEMAIC_PASSWORD="$DB_PASSWORD" schemaic query "SELECT 1" --url "mysql://app@db
 
 `schemaic <command> --help` gives every flag. Each command that waits on a server takes
 `--timeout`, in seconds: 30 by default, two minutes for `compare`, an hour for `export`, `dump`,
-`import` and `exec --script`.
+`import`, `exec --script` and `apply`.
 
 ## Output
 
@@ -156,7 +157,7 @@ to stderr, so stdout is always safe to pipe or parse. `--format` picks the shape
 |------|----------------------------------------------------------------------------------------|
 | 0    | It ran                                                                                 |
 | 2    | A usage error, or a connection, file, table or session that isn't there. Nothing was sent. Or a performance command's statistics are off, or the engine doesn't have what it asks for |
-| 3    | Refused: not a read, a read-only connection, no `--yes`, no CLI access, or a connection setting that makes it unsafe. Your statement never ran, and running it again unchanged refuses again |
+| 3    | Refused: not a read, a read-only connection, no `--yes`, a destructive step `apply` wasn't told to allow, no CLI access, or a connection setting that makes it unsafe. Your statement never ran, and running it again unchanged refuses again |
 | 4    | The server or the connection failed. Retrying may work                                 |
 | 5    | A write timed out after it was sent and may have been applied. Check before retrying   |
 | 6    | `query --fail-on-cap` only: `--limit` cut the rows short (they were still printed)     |
@@ -168,7 +169,7 @@ to stderr, so stdout is always safe to pipe or parse. `--format` picks the shape
   `describe`, `sample` and `search` for finding your way around; and `statements`, `indexes`,
   `sizes`, `locks` and `sessions` for a slow server; and `vars`, `users` and `grants` for the server's settings
   and accounts.
-- [Running writes](exec.md) — `exec`, the questions it asks first, running a whole script, and
-  ending a session with `kill`.
+- [Running writes](exec.md) — `exec`, the questions it asks first, running a whole script,
+  applying a comparison with `apply`, and ending a session with `kill`.
 - [Importing a file](import.md) — `import`, loading a CSV, JSON or Excel file into a table.
 - [MCP server](mcp.md) — hand a connection to an AI agent in your editor or desktop app.

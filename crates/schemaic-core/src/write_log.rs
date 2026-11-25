@@ -62,7 +62,7 @@ pub enum Source {
     Import,
     /// Rows copied from another table by *Copy to* (its `CREATE` is a `Ddl`).
     Copy,
-    /// `schemaic exec`.
+    /// `schemaic exec`, and `schemaic apply` (its `detail` reads `apply: …`).
     Cli,
     /// *Restore from file*, launched in the terminal by the engine's own
     /// client (`psql`, `pg_restore`, `mysql`). Logged when it starts, with

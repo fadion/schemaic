@@ -117,7 +117,8 @@ on the same connection unless you say otherwise. `-t` narrows it to the tables y
 their triggers.
 
 Nothing is run. The script goes to stdout for you to read or save, and what it drops or leaves out
-is listed on stderr. To apply it, save it and run it with [`exec --script`](exec.md#running-a-script). Both sides must be the same engine; MySQL and MariaDB count as one.
+is listed on stderr. To apply it, run [`apply`](exec.md#applying-a-comparison) with the same
+arguments, or save it and run it with [`exec --script`](exec.md#running-a-script). Both sides must be the same engine; MySQL and MariaDB count as one.
 
 ## Finding your way around a database
 

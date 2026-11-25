@@ -117,6 +117,55 @@ settings folder. A script is one line there: the file, how many statements ran, 
 failed. Values in its SQL are masked unless **Keep values in the write log** is on in
 **Settings** › **Query**.
 
+## Applying a comparison
+
+`apply` runs the plan [`compare`](reading.md#compare) prints, so one database's structure comes to
+match another's. It takes `compare`'s arguments — `-c` and `-d` for the database to change,
+`--source-connection` and `--source-database` for the one to match, `-t` to narrow it to tables —
+so you can review with one and apply with the other:
+
+```sh
+schemaic compare -c staging -d shop --source-connection prod --source-database shop
+schemaic apply -c staging -d shop --source-connection prod --source-database shop --allow-destructive old_table --yes
+```
+
+It reads both databases afresh, so what it plans is what differs now, not when you ran `compare`.
+The plan goes to stdout — the same script `compare` prints — and a summary, with its
+`destructive:` lines, to stderr. Then, before anything is sent:
+
+- *Nothing runs without `--yes`*, even a plan that only adds things. Without it the plan is
+  printed and the command exits 3.
+- *Each object a destructive step touches has to be named* with `--allow-destructive`, as its
+  `destructive:` line names it — once per object, repeating the flag. `--yes` alone doesn't
+  reach a drop. An object left unnamed exits 3. Naming one no destructive step touches, such as
+  a typo, is a usage error (exit 2), so it can't pass as consent to something else.
+
+Some plans are refused outright, with exit code 3, and no flag changes it:
+
+- *A read-only connection*, one marked **Read-only**, before either database is read. Nothing
+  here unlocks it.
+- *A plan that can't write everything it lists* — its `not in the script:` lines. Running it
+  would apply only part of a change.
+- *A plan no order runs through*: foreign keys that form a cycle, or a name a dropped table holds
+  that a new one needs. Reorder `compare`'s script by hand and run it with
+  [`exec --script`](#running-a-script).
+
+Like `compare`, it needs saved connections: it takes no `--url` and no `--password-stdin`.
+Reading the two databases has `compare`'s two minutes; `--timeout` bounds the run itself, an hour
+by default.
+
+| Exit | What happened                                                                         |
+|------|---------------------------------------------------------------------------------------|
+| 0    | The plan was applied, or there was nothing to apply                                    |
+| 4    | A statement failed, or `--timeout` stopped the run before anything was applied. Where earlier statements can't be rolled back — MySQL and MariaDB commit DDL statement by statement — stderr says how many are already applied |
+| 5    | `--timeout` stopped the run, and part of the plan may have been applied                |
+
+Every failure ends by saying that running `apply` again is safe: it compares afresh and plans
+only what is still missing. Fix the cause and run the same command again. The run is one line in
+[the write log](#the-write-log), as a script is.
+
+The [MCP server](mcp.md) has no tool for it.
+
 ## Ending a session
 
 `kill` ends one of the server's sessions — the one holding the lock everyone is waiting on, say.

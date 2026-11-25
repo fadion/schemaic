@@ -52,6 +52,11 @@ pub enum Exit {
     /// a server — the guard runs before the keyring is read or a tunnel opened
     /// — and retrying unchanged will refuse again.
     ///
+    /// **`apply` is the exception to "nothing was sent"**: its guard judges a
+    /// plan, so both catalogues have been read by the time it refuses (a
+    /// read-only target excepted, refused before dialling). Nothing was
+    /// changed, which is the promise a caller branches on.
+    ///
     /// **The database layer's standing refusals come here too**
     /// (`NoRows::DbRefused`, `DbRefusal::stands`): init SQL the allowlist will
     /// not run, a sign-in the transport cannot carry, a MySQL session whose
@@ -652,6 +657,30 @@ async fn dispatch(command: Command) -> Exit {
             )
             .await
         }
+        Command::Apply {
+            connection,
+            database,
+            source_connection,
+            source_database,
+            tables,
+            allow_destructive,
+            yes,
+            timeout,
+        } => {
+            let sides = CompareSides {
+                connection: &connection,
+                database: database.as_deref(),
+                source_connection: source_connection.as_deref().unwrap_or(&connection),
+                source_database: source_database.as_deref(),
+            };
+            let args = ApplyArgs {
+                tables: &tables,
+                allow: &allow_destructive,
+                yes,
+                timeout: Duration::from_secs(timeout),
+            };
+            run_apply(&file.connections, sides, args).await
+        }
         Command::Import {
             file: path,
             table,
@@ -731,20 +760,30 @@ fn side_label(conn: &Connection, database: &str, two_connections: bool) -> Strin
     }
 }
 
-/// `schemaic compare`: the app's Compare with, headless — both schemas read
-/// fresh (`Db::fetch_schema`, concurrently), `core::compare` over them, and
-/// the plan's script printed. **Nothing is run**, so there is no guard to
-/// pass: what reaches the servers is catalogue reads, as `dump`'s are.
+/// What [`read_both`] read: the comparison, and the target it is about.
+struct Compared {
+    cmp: schemaic_core::compare::SchemaComparison,
+    target: Connection,
+    target_db: String,
+    target_label: String,
+    source_label: String,
+}
+
+/// `compare`'s and `apply`'s shared first half: both connections chosen,
+/// both databases read fresh (`Db::fetch_schema`, concurrently) and compared
+/// by `core::compare`.
 ///
 /// Refused before anything is dialled: a connection without CLI access (on
 /// either side), a side with no database, a database compared with itself,
-/// and two engines `compare::comparable` will not pair.
-async fn run_compare(
+/// two engines `compare::comparable` will not pair — and, where `refuse` says
+/// so of the target, whatever a writer refuses before it reads (`apply`'s
+/// read-only connection).
+async fn read_both(
     conns: &[Connection],
     sides: CompareSides<'_>,
-    tables: &[String],
     timeout: Duration,
-) -> Exit {
+    refuse: impl Fn(&Connection) -> Option<Exit>,
+) -> Result<Compared, Exit> {
     // No `--password-stdin` here: with two connections it would be unclear
     // whose password it was, so both come from the keyring.
     let conn_args = |c: &str| ConnArgs {
@@ -755,15 +794,12 @@ async fn run_compare(
         conn_args(sides.connection),
         conn_args(sides.source_connection),
     );
-    let target = match select_conn(conns, &target_args) {
-        Ok(c) => c,
-        Err(exit) => return exit,
-    };
-    let source = match select_conn(conns, &source_args) {
-        Ok(c) => c,
-        Err(exit) => return exit,
-    };
+    let target = select_conn(conns, &target_args)?;
+    let source = select_conn(conns, &source_args)?;
     let (target, source) = (&*target, &*source);
+    if let Some(exit) = refuse(target) {
+        return Err(exit);
+    }
     let (Some(target_db), Some(source_db)) = (
         default_database(sides.database, target),
         default_database(sides.source_database, source),
@@ -772,7 +808,7 @@ async fn run_compare(
             "a comparison needs a database on each side: name them with -d and \
              --source-database",
         );
-        return Exit::Usage;
+        return Err(Exit::Usage);
     };
     let two_connections = target.id != source.id;
     if !two_connections && target_db == source_db {
@@ -781,22 +817,16 @@ async fn run_compare(
              --source-database, or another connection with --source-connection",
             target.name
         ));
-        return Exit::Usage;
+        return Err(Exit::Usage);
     }
     let dialect = schemaic_core::intel::SqlDialect::from_db_type(&target.db_type);
     let source_dialect = schemaic_core::intel::SqlDialect::from_db_type(&source.db_type);
     if let Err(e) = schemaic_core::compare::comparable(dialect, source_dialect) {
         warn(&e);
-        return Exit::Usage;
+        return Err(Exit::Usage);
     }
-    let (target_db_handle, _target_tunnel) = match connect(target, &target_args, timeout).await {
-        Ok(v) => v,
-        Err(exit) => return exit,
-    };
-    let (source_db_handle, _source_tunnel) = match connect(source, &source_args, timeout).await {
-        Ok(v) => v,
-        Err(exit) => return exit,
-    };
+    let (target_db_handle, _target_tunnel) = connect(target, &target_args, timeout).await?;
+    let (source_db_handle, _source_tunnel) = connect(source, &source_args, timeout).await?;
     let (left, right) = tokio::join!(
         read_schema(&target_db_handle, &target_db, timeout),
         read_schema(&source_db_handle, &source_db, timeout)
@@ -805,16 +835,37 @@ async fn run_compare(
         (Ok(l), Ok(r)) => (l, r),
         (Err(e), _) | (_, Err(e)) => {
             warn(&e);
-            return Exit::Failed;
+            return Err(Exit::Failed);
         }
     };
-    let cmp = schemaic_core::compare::SchemaComparison::of(&left, &right, dialect);
-    let report = match crate::compare::report(
-        &cmp,
-        tables,
-        &side_label(target, &target_db, two_connections),
-        &side_label(source, &source_db, two_connections),
-    ) {
+    Ok(Compared {
+        cmp: schemaic_core::compare::SchemaComparison::of(&left, &right, dialect),
+        target_label: side_label(target, &target_db, two_connections),
+        source_label: side_label(source, &source_db, two_connections),
+        target: target.clone(),
+        target_db,
+    })
+}
+
+/// `schemaic compare`: the app's Compare with, headless — [`read_both`], and
+/// the plan's script printed. **Nothing is run**, so there is no guard to
+/// pass: what reaches the servers is catalogue reads, as `dump`'s are.
+async fn run_compare(
+    conns: &[Connection],
+    sides: CompareSides<'_>,
+    tables: &[String],
+    timeout: Duration,
+) -> Exit {
+    let Compared {
+        cmp,
+        target_label,
+        source_label,
+        ..
+    } = match read_both(conns, sides, timeout, |_| None).await {
+        Ok(c) => c,
+        Err(exit) => return exit,
+    };
+    let report = match crate::compare::report(&cmp, tables, &target_label, &source_label) {
         Ok(r) => r,
         Err(e) => {
             warn(&e);
@@ -835,6 +886,187 @@ async fn run_compare(
         warn(note);
     }
     Exit::Ok
+}
+
+/// What `apply` was told beyond the two sides: the tables, the consent, and
+/// how long the run may take.
+struct ApplyArgs<'a> {
+    tables: &'a [String],
+    allow: &'a [String],
+    yes: bool,
+    timeout: Duration,
+}
+
+/// `schemaic apply`: [`read_both`], the plan printed exactly as `compare`
+/// prints it, then — only once [`crate::apply::ApplyRequest::approved`] says
+/// so — the plan run on the runner it chose (`Db::run_planned`, the app's
+/// Apply's own path), the write logged, and what happened said on stderr.
+///
+/// A read-only target is refused before anything is dialled. Reading takes
+/// compare's two minutes; the run takes `--timeout`.
+async fn run_apply(conns: &[Connection], sides: CompareSides<'_>, args: ApplyArgs<'_>) -> Exit {
+    use crate::apply::{ApplyRequest, Consent, NotApplied};
+    let read_timeout = Duration::from_secs(crate::args::COMPARE_TIMEOUT_SECS);
+    let refuse_read_only = |c: &Connection| {
+        c.read_only.then(|| {
+            warn(&NotApplied::ReadOnly.message());
+            Exit::Refused
+        })
+    };
+    let Compared {
+        cmp,
+        target,
+        target_db,
+        target_label,
+        source_label,
+    } = match read_both(conns, sides, read_timeout, refuse_read_only).await {
+        Ok(c) => c,
+        Err(exit) => return exit,
+    };
+    let crate::compare::Selection {
+        plan,
+        left_out,
+        scope,
+    } = match crate::compare::select(&cmp, args.tables) {
+        Ok(s) => s,
+        Err(e) => {
+            warn(&e);
+            return Exit::Usage;
+        }
+    };
+    if plan.is_empty() {
+        // Nothing to run is success, but a difference left out is still said.
+        warn(&if left_out.is_empty() {
+            format!("no differences{scope}: {target_label} already matches {source_label}")
+        } else {
+            format!(
+                "nothing to apply{scope}: {target_label} differs from {source_label} only \
+                 in what is left out below"
+            )
+        });
+        for note in crate::compare::disclosures(&cmp, &plan, &left_out) {
+            warn(&note);
+        }
+        return Exit::Ok;
+    }
+    // **The plan first, always** — the same text `compare` prints, so what a
+    // person reviewed there is byte for byte what is shown here.
+    let script = plan.export_script();
+    let script = if script.ends_with('\n') {
+        script
+    } else {
+        format!("{script}\n")
+    };
+    if let Err(exit) = emit_stdout(&script) {
+        return exit;
+    }
+    warn(&format!(
+        "the plan makes {target_label} match {source_label}: {}",
+        plan.subject()
+    ));
+    for note in crate::compare::disclosures(&cmp, &plan, &left_out) {
+        warn(&note);
+    }
+    let consent = Consent {
+        allow: args.allow,
+        ignore_case: cmp.names_ignore_case,
+        yes: args.yes,
+    };
+    let request = match ApplyRequest::approved(&target, &target_db, &plan, consent) {
+        Ok(r) => r,
+        Err(e) => {
+            warn(&e.message());
+            return if e.is_usage() {
+                Exit::Usage
+            } else {
+                Exit::Refused
+            };
+        }
+    };
+    // Connected afresh through the request, so the run lands on the target
+    // the verdict judged and on nothing else.
+    let (db, _tunnel) = match connect(
+        request.connection(),
+        &ConnArgs {
+            connection: Some(request.connection().id.to_string()),
+            ..Default::default()
+        },
+        query::DEFAULT_TIMEOUT,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(exit) => return exit,
+    };
+    let dialect = cmp.dialect;
+    let entry = schemaic_core::write_log::Entry::now(
+        schemaic_core::write_log::Source::Cli,
+        &request.connection().name,
+        Some(request.database()),
+        // Newline-joined: every statement already ends in its `;`.
+        &request.statements().join("\n"),
+    )
+    .with_detail(format!("apply: {}", request.subject()));
+    let token = tokio_util::sync::CancellationToken::new();
+    let ran = crate::deadline::with_deadline_unwound(
+        db.run_planned(
+            request.runner(),
+            request.database(),
+            request.statements(),
+            token.clone(),
+        ),
+        token,
+        args.timeout,
+    )
+    .await;
+    let (lines, exit) = crate::apply::outcome(&ran, &request, args.timeout);
+    use crate::deadline::Deadlined;
+    let entry = match &ran {
+        Deadlined::InTime(Ok(())) | Deadlined::Late(Some(Ok(()))) => entry.ended(Ok(None)),
+        Deadlined::InTime(Err(e)) => entry.ended(Err(e.to_string())),
+        Deadlined::Late(Some(Err(e))) if e.applied == 0 => entry.ended(Err(e.to_string())),
+        Deadlined::Late(_) => entry.ended_as(
+            schemaic_core::write_log::Outcome::Unknown,
+            Some(format!("stopped after {}s", args.timeout.as_secs())),
+        ),
+    };
+    append_to_write_log(&entry, dialect);
+    for line in &lines {
+        warn(line);
+    }
+    // **Once the plan is in, and only then**, the refresh of other
+    // databases' `SELECT *` views — what the app's Apply runs after it too.
+    if exit == Exit::Ok {
+        for (table, sql) in request.after_commit() {
+            // Bounded as a statement is: the plan is in either way, and a
+            // refresh that never returns must not hold the command.
+            let token = tokio_util::sync::CancellationToken::new();
+            let refreshed = crate::deadline::with_deadline(
+                db.refresh_elsewhere(request.database(), sql),
+                token,
+                query::DEFAULT_TIMEOUT,
+            )
+            .await;
+            let notes = match refreshed {
+                Some(Ok(rows)) => schemaic_core::ddl::elsewhere_notes(table, &rows, None),
+                Some(Err(e)) => {
+                    schemaic_core::ddl::elsewhere_notes(table, &[], Some(&e.to_string()))
+                }
+                None => schemaic_core::ddl::elsewhere_notes(
+                    table,
+                    &[],
+                    Some(&format!(
+                        "stopped after {}s",
+                        query::DEFAULT_TIMEOUT.as_secs()
+                    )),
+                ),
+            };
+            for note in notes {
+                warn(&note.message());
+            }
+        }
+    }
+    exit
 }
 
 /// `schemaic dump`: the app's SQL dump (`crate::dump::run`, the one driver

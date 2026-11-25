@@ -103,7 +103,8 @@ there's no panel on the other end.
 
 `compare_schemas` is the same comparison as [`schemaic compare`](reading.md#compare): it reads
 both databases' structure and hands back the script, with what in it is destructive and what it
-leaves out. It runs nothing. Both databases must be the same engine, and a `tables` argument
+leaves out. It runs nothing, and there is no tool for
+[`schemaic apply`](exec.md#applying-a-comparison). Both databases must be the same engine, and a `tables` argument
 narrows it to the tables you name. Reading two whole schemas can take a while, so it has two
 minutes, as `schemaic compare` does. On SQLite and DuckDB each side is its file's one database
 (`main` on SQLite, the file's name on DuckDB), whatever name the call gives, so it compares only

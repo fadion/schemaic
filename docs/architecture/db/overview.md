@@ -1824,7 +1824,10 @@ avoid (`None` when empty — a create has nothing to avoid yet), `Whole` takes `
 `Piecewise` takes `run_ddl_piecewise` (`run_planned_dispatches_on_the_plans_runner`). Asking
 "is this a `CREATE DATABASE`?" of a `Vec<String>` would be the hand-rolled scanner this codebase
 keeps out. The dispatch sits here rather than in the app so the headless `schemaic apply`
-(`docs/roadmap.md`) takes the same runner the GUI's Apply does without re-deriving it.
+takes the same runner the GUI's Apply does without re-deriving it: its `ApplyRequest` carries
+`SchemaPlan::runner` and `run.rs`'s `run_apply` hands it here (`cli/apply.rs`). That second
+caller is what found SQLite's `run_ddl` panicking on a current-thread runtime, the pin being
+this test (`sqlite.rs`'s entry).
 **`ChangeSet::runs_whole` picks between the two in-database runners.** It is
 `ddl_is_transactional` and `ddl_rolls_back_as_a_whole` for the engine, less any change
 `ddl::touches_natively_compiled_module` answers yes for, and `DdlRunner::of` turns a plan that

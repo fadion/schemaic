@@ -144,7 +144,8 @@ forecloses — the wrapping has to be here already. The engine it asks is
 the engine it was built for.
 `export_script` is `ChangeSet::export_script`'s counterpart and is what a preview's `script`
 field must be given — and what `schemaic compare` prints, the one way a plan leaves without the
-preview, as text and never run (`cli/compare.rs`): it returns `editor_script` unless some set holds a `ddl::is_account_change`,
+preview, as text and never run (`cli/compare.rs`); `schemaic apply` prints the same text before
+it runs anything, and what it runs is `emit()`, never this (`cli/apply.rs`): it returns `editor_script` unless some set holds a `ddl::is_account_change`,
 in which case each set writes its own redaction notice beside its own statements under the one
 withheld header. For a comparison the two are byte-identical, no builder it calls producing an
 account change — which is exactly why it exists as a function rather than as a sentence saying

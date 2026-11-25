@@ -232,10 +232,10 @@ the ordinary in-database path — which is what `DdlRunner::Server` and `Db::run
 `DdlRunner::of` answers `Server` if any change is server-level, else `Whole` if the plan
 `runs_whole`, else `Piecewise` — server-level winning over both, since such a plan runs outside
 a transaction whatever the engine's other plans do (`runner_tests`). It lived in the UI as
-`DdlScope` beside a separate `whole` flag until the headless `schemaic apply` (`docs/roadmap.md`)
-needed the same answer without a GUI; moved here, the rule that the runner is read off the change
-set and never chosen by the caller is one function, and `Db::run_planned` is the one dispatch on
-it.
+`DdlScope` beside a separate `whole` flag until the headless `schemaic apply` needed the same
+answer without a GUI; moved here, the rule that the runner is read off the change set and never
+chosen by the caller is one function, and `Db::run_planned` is the one dispatch on it, which
+`apply` reaches with `SchemaPlan::runner` carried on its `ApplyRequest` (`cli/apply.rs`).
 `DROP SCHEMA` is never `CASCADE`, the same call `DropObject` makes: cascading drops every
 table in the namespace, so the server is left to refuse and name what is still in there.
 **SQL Server takes the namespace pair through the same two functions**, at the same two ends of
@@ -919,7 +919,8 @@ instead** (R3-L5-01): `ChangeSet::refresh_elsewhere()` — `Some` exactly where
 `refreshes_star_dependents()` is — is one batch (`tsql_refresh_elsewhere`) the preview carries
 beside the plan (`DdlPreview::after_commit`, shown in the SQL box under its own heading and
 appended to the copied script), and the app runs it through `Db::refresh_elsewhere` on a
-connection of its own once `run_ddl` has returned `Ok`. Outside a transaction each step holds
+connection of its own once `run_ddl` has returned `Ok` — as `schemaic apply` does with
+`SchemaPlan::refresh_elsewhere`'s batches once its plan has applied (`cli/run.md`). Outside a transaction each step holds
 its locks only while it runs, and a database gone mid-walk is an ordinary caught error (Msg
 911, measured). The batch re-runs the collector in the table's database, then for each other
 database in `sys.databases WITH (READPAST)` that is online and multi-user (never asking

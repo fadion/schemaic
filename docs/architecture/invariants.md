@@ -387,7 +387,8 @@ Re-introducing the anti-patterns these guard against is a regression:
   the only check. The refusals are `rerunnable_for_export`, `script_verdict`,
   `read_only_reason` and `init_sql::check` (below); the requests are `RerunRequest`, minted against the first, `ScriptRequest`,
   against the second, `ExecRequest`, minted against `run_verdict` itself, and
-  `cli::exec::ScriptRequest`, against the second again.
+  `cli::exec::ScriptRequest`, against the second again — and, for SQL the user did not write,
+  `cli::apply::ApplyRequest`, minted against `apply::verdict` (the generated-DDL rule below).
   **`schemaic exec` is the write half, and it is the third minted request.** `ExecRequest`'s
   fields are private — the statement, its `Enforce`, and the connection and database the verdict
   judged, so an approval cannot be spent on another target; `ExecRequest::approved` is its only
@@ -1352,8 +1353,9 @@ Re-introducing the anti-patterns these guard against is a regression:
   `Db::run_ddl_piecewise` is a third runner on the same rule — `run_ddl` with its transaction left
   out, for the plan SQL Server refuses inside one — and the plan chooses among the three
   (`ChangeSet::runner`, a `ddl::DdlRunner` built from `is_server_level` and `runs_whole`), never
-  the caller: `Db::run_planned` is the one dispatch on that answer, there so the planned headless
-  `schemaic apply` (`docs/roadmap.md`) takes the runner the GUI's Apply takes without re-deriving it.
+  the caller: `Db::run_planned` is the one dispatch on that answer, there so the headless
+  `schemaic apply` takes the runner the GUI's Apply takes without re-deriving it — and it does,
+  carrying `SchemaPlan::runner` on its `ApplyRequest` (`cli/apply.rs`).
   Don't add a path that builds `ALTER`/`CREATE`/`DROP` text somewhere else, and
   don't add one that applies a plan without the preview — the preview is where the destructive
   consequence is stated in plain language and where "Open in editor" hands the script over.
@@ -1392,7 +1394,17 @@ Re-introducing the anti-patterns these guard against is a regression:
   is on the written side as `cli::dump` is**: it prints the same plan's `export_script()` to stdout
   and runs none of it, so its servers see catalogue reads alone (`cli/run.rs`'s `run_compare`, which
   prints `cli::compare::report`) — and so is the MCP server's `compare_schemas`, which hands a model
-  that same report as text and runs nothing either (`cli/mcp.rs`). **A missing-index suggestion
+  that same report as text and runs nothing either (`cli/mcp.rs`). **`schemaic apply` does run
+  that plan, and it is the one path that does without the preview modal**, so it is held to what
+  the modal is for rather than excused from it. The plan is `cli::compare::select`'s and it runs
+  `emit()` on `Db::run_planned` — no differ, emitter or runner of its own. The preview's job is
+  done on the terminal before anything runs: the plan goes to stdout byte for byte as `compare`
+  prints it, the `destructive:` lines and the rest to stderr, and nothing runs without `--yes`
+  (which stands where Apply stands) **and** every object a destructive step touches named with
+  `--allow-destructive`, so no flag consents to a drop nobody named. A plan with withheld steps
+  is refused there as Apply refuses it, and so is one no order runs through. The guard is
+  `cli::apply::ApplyRequest::approved`, a minted request on `exec`'s rule (`cli/apply.rs`,
+  `cli/run.md`'s `run_apply`). **A missing-index suggestion
   is on the differ side as well**: `core::workload::suggestion_ddl` pushes the suggested index
   onto `TableDraft::from_table` and returns the plan's `ChangeSet::editor_script` — the reader's
   form, withheld header and client batches included, never `emit()` joined by the caller — so the

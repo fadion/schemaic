@@ -465,7 +465,8 @@ CLI (per the change's author): on SQL Server 2022 `-t orders -t customers` wrote
 and `sales.customers`, exit 0, and `-t orders -t nope` exited 2 with no file; on PostgreSQL
 `-t public.zz_d_orders` dumped it.
 **`compare` is `run_compare`, the app's *Compare with* without the window**, and every refusal
-comes before anything is dialled. `CompareSides` carries the two databases as typed, the
+comes before anything is dialled. Its first half — the two sides chosen, read and compared — is
+`read_both(conns, sides, timeout, refuse)`, which `run_apply` shares (below). `CompareSides` carries the two databases as typed, the
 source connection already defaulted to `-c`'s. Each side is `select_conn` over a `ConnArgs`
 with `password_stdin: false` — so CLI access is asked of **both** connections, with exits 2
 and 3 as everywhere — then `default_database` for each; a side with neither a flag nor a
@@ -489,11 +490,38 @@ stdout, the notes after it to stderr**, and the exit is 0 whether or not the two
 `side_label` names each side by its
 database, adding "on <connection>" only when the two sides are different connections.
 **Nothing is run, so no guard is asked**: what reaches the servers is catalogue reads, as
-`dump`'s are, and the plan leaves as text for a person — the app's preview and `Db::run_ddl`
-stay the only way a comparison's plan is applied. Verified live on MariaDB, two databases on one
+`dump`'s are, and the plan leaves as text for a person — a comparison's plan is applied only
+through the app's preview or `schemaic apply`, both on `Db::run_planned`. Verified live on MariaDB, two databases on one
 connection: a table created, one altered, one dropped and a view re-addressed into the target
 by `as_read_from`; and the three refusals — no database, the same database, two engines — each
 exiting 2. `run_compare` itself has no unit test.
+**`apply` is `run_apply`: `compare`'s reading, `compare`'s printing, then the guard and the
+run.** It reads through `read_both` at compare's `COMPARE_TIMEOUT_SECS`, 120 s, whatever its own
+`--timeout` says, with a `refuse` hook that turns a read-only target into
+`NotApplied::ReadOnly`'s line and exit 3 after `select_conn` and before anything is dialled —
+the guard asks it again, and this is what keeps the refusal from costing two catalogue reads.
+`cli::compare::select` chooses the plan, the same call `report` makes, so `-t` covers the same
+objects in both commands. **An empty plan is exit 0**, said as `compare` says it — "no
+differences" when nothing in scope is left out, "nothing to apply … only in what is left out
+below" when something is — with the disclosures under it. **Otherwise the plan goes to stdout
+first, always**: `plan.export_script()`, byte for byte what `compare` prints, so what a person
+reviewed there is what is shown here; then on stderr the headline ("the plan makes X match Y: N
+objects") and `compare::disclosures`. Only then `apply::ApplyRequest::approved`, whose refusal is
+a `warn` and exit 3, or exit 2 for `UnknownAllowance` — so an `apply` without `--yes` is a dry
+run that prints the plan and exits 3. The run connects afresh through `request.connection()`
+under `query::DEFAULT_TIMEOUT`, and `Db::run_planned` takes the request's runner, database and
+statements under `deadline::with_deadline_unwound` at `--timeout`, `EXPORT_TIMEOUT_SECS` (an hour)
+by default, unwound because a plan stopped by its deadline still owes the caller whether anything
+is in effect. The write is logged as a `Source::Cli` entry, statements newline-joined (each
+already ends in its `;`), detail `apply: <subject>`, `Unknown` with `stopped after Ns` where the
+deadline stopped it and statements may be in effect, and `apply::outcome`'s lines follow on
+stderr. **Only on exit 0** does each `after_commit` batch run, through `Db::refresh_elsewhere` —
+the refresh of other databases' `SELECT *` views the app's Apply runs after its commit — with
+`ddl::elsewhere_notes`' lines after it. Each is wrapped in `with_deadline` at
+`query::DEFAULT_TIMEOUT` because this crate's deadline gate requires every `db.` call in
+`run.rs` to be; `refresh_elsewhere` takes no token, so the deadline abandons the batch rather
+than cancelling it, and the plan stands either way. `run_apply` has no unit test; its decisions
+are `cli/apply.rs`'s.
 **After a failure for want of a database, a `hint:` line on stderr names the way out** — `-d
 <database>`, a default picked in Schemaic, and `schemaic databases -c <conn>` with the user's own
 `-c` echoed back, quoted if it has whitespace (`shell_word`, which `mcp_notice` shares).

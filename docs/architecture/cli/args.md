@@ -23,7 +23,7 @@ no-database arm exists to stop, reached without the guard seeing it
 **`-c` falls back to `SCHEMAIC_CONNECTION` and `-d` to `SCHEMAIC_DATABASE`** (clap's `env`; a
 flag on the command line wins), on `query`, `explain`, `export`, `dump`, `exec`, `import`, `tables`, `describe`, `sample`, `search`, `statements`, `indexes`, `sizes`, `users` and `grants` alike, `-c` on
 `databases`, `ping`, `locks`, `sessions`, `kill` and `vars`
-(through `ConnArgs`), both on `mcp` (through `McpTarget`) and both on `compare`, whose
+(through `ConnArgs`), both on `mcp` (through `McpTarget`) and both on `compare` and `apply`, whose
 `--source-*` pair has no fallback (below), so an agent's shell is pointed at a connection and a database once. A `SCHEMAIC_DATABASE` that is set
 but blank goes through the same `non_blank` and is refused, not read as unset — it is `-d "$DB"`
 one step removed — which is why the message names both sources. The test reads the `env`
@@ -43,9 +43,9 @@ field of each one's own, so `--no-header` is on all of them at once
 (`no_header_is_on_every_row_printing_subcommand`).
 `OutputArgs::output()` is `format::Output::new`, and whether the pair goes together is judged
 there rather than by clap; `Command::output_args()` hands it to `run.rs`, `None` for `version`,
-`completions`, `mcp`, `export`, `dump`, `compare`, `import` and `kill` — `export` and `dump` write their rows to a file, `export`
-in a format of its own, `compare` prints a script rather than rows, and `import` and `kill` print
-nothing to stdout at all, so none of the five has a stdout format to judge.
+`completions`, `mcp`, `export`, `dump`, `compare`, `apply`, `import` and `kill` — `export` and `dump` write their rows to a file, `export`
+in a format of its own, `compare` and `apply` print a script rather than rows, and `import` and `kill` print
+nothing to stdout at all, so none of the six has a stdout format to judge.
 **`explain` is `query`'s inputs and nothing a read does not take**: `SqlArgs`, `Target` and
 `OutputArgs` as `query` has them, comment-led SQL included, and `--timeout` at
 `DEFAULT_TIMEOUT_SECS`. It has no `--yes`, for `query`'s reason; no `--limit`, the plan being
@@ -81,6 +81,18 @@ catalogues are read and a large one takes longer than one statement's 30 s — `
 the MCP server's `compare_schemas` reads its catalogues under the same deadline (`cli/mcp.rs`)
 (`compare_takes_a_target_a_source_and_tables`, which holds `--password-stdin` and `--format`
 to parse errors and a blank `--source-database` to a validation error).
+**`apply` takes `compare`'s arguments**, `-c`/`-d`/`--source-connection`/`--source-database`/`-t`
+with the same fallbacks and the same absences — no `--password-stdin`, no `--url`, no
+`OutputArgs` — so the command that showed a plan becomes the one that runs it by changing its
+name. To them it adds the two answers the guard needs, both defaulting to *no*:
+`--allow-destructive OBJECT`, repeatable, one object a destructive step touches named as the
+plan's `destructive:` lines name it, and `--yes` (`cli/apply.rs` has what each answers and what
+neither does). It was planned as `--allow-drop` and renamed, a plan's risks including rebuilds
+and narrowings as well as drops. Its `--timeout` bounds the *run* and defaults to `export`'s
+`EXPORT_TIMEOUT_SECS`, an hour; the read keeps compare's `COMPARE_TIMEOUT_SECS` and no flag moves
+it (`run.rs`). `AFTER_HELP`'s exit 3 line names "a destructive step apply was not told to allow"
+among the guard's refusals (`apply_takes_compares_arguments_and_defaults_to_running_nothing`,
+which also holds `--password-stdin` to a parse error and `apply` to `wants_cli`).
 **`import` takes a file, a table and the reading flags, and no statement**: the positional `FILE`,
 `-t`/`--table` required (one, unlike `dump`'s), a whole `Target`, and the flags `cli/import.rs`
 turns into a `Reading` — `--format` (a bare `Option<String>`, as `export`'s, `None` meaning the
@@ -333,8 +345,8 @@ until both names went in (`every_subcommand_routes_to_the_cli`) — and `mcp`, w
 the app's `--mcp-serve` above though both start the one server, and `export` after it,
 `dump` after that, `explain` after that, `compare` after that, `completions` after that,
 `import` after that, `statements`, `indexes`, `sizes` and `locks` after that, `sample` and
-`search` after those, `vars`, `users` and `grants` after them, and `sessions` and `kill` after
-those.
+`search` after those, `vars`, `users` and `grants` after them, `sessions` and `kill` after
+those, and `apply` after them.
 `schemaic.com` calls
 `run::main` without asking, so a missing name shows everywhere except through it. **That test
 and `the_help_text_names_every_subcommand` read the names off clap's `Command`**

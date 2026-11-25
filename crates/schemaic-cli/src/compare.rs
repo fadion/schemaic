@@ -9,7 +9,7 @@
 //! comparison entries, and the plan's disclosures turned into stderr lines.
 //! Nothing here runs anything; the script is printed for a person to read.
 
-use schemaic_core::compare::{CompareEntry, CompareKind, SchemaComparison};
+use schemaic_core::compare::{CompareEntry, CompareKind, SchemaComparison, SchemaPlan};
 
 /// What `compare` prints: the script for stdout — `None` when there is
 /// nothing to change — and the lines for stderr.
@@ -17,6 +17,18 @@ use schemaic_core::compare::{CompareEntry, CompareKind, SchemaComparison};
 pub struct Report {
     pub script: Option<String>,
     pub notes: Vec<String>,
+}
+
+/// The plan over the objects a command named, and what it leaves out —
+/// what [`report`] prints and `schemaic apply` runs, chosen once so the two
+/// cannot cover different objects.
+#[derive(Debug, Clone)]
+pub struct Selection {
+    pub plan: SchemaPlan,
+    /// One line per difference in scope that no plan can carry.
+    pub left_out: Vec<String>,
+    /// ` in a, b` when `--table` narrowed it, else empty — for a headline.
+    pub scope: String,
 }
 
 /// The script that makes `target` match `source`, over every difference or
@@ -31,6 +43,57 @@ pub fn report(
     target: &str,
     source: &str,
 ) -> Result<Report, String> {
+    let Selection {
+        plan,
+        left_out,
+        scope,
+    } = select(cmp, tables)?;
+    let mut notes = Vec::new();
+    if plan.is_empty() && left_out.is_empty() {
+        notes.push(format!(
+            "no differences{scope}: {target} already matches {source}"
+        ));
+    } else if plan.is_empty() {
+        // **Apart, though nothing can be scripted.** "No differences" over a
+        // `left out:` line naming one was a contradiction — the app's compare
+        // says the same thing apart (`AgreesExceptNoted`).
+        notes.push(format!(
+            "nothing to script{scope}: {target} differs from {source} only in what is left out below"
+        ));
+    } else {
+        notes.push(format!(
+            "the script makes {target} match {source}: {} — it has not been run",
+            plan.subject()
+        ));
+    }
+    notes.extend(disclosures(cmp, &plan, &left_out));
+    let script = (!plan.is_empty()).then(|| plan.export_script());
+    Ok(Report { script, notes })
+}
+
+/// The lines under a plan's headline: what it destroys, what it cannot
+/// write, what it leaves out, and the comparison's own notes. One list for
+/// `compare` and `apply`, so a step one of them discloses the other does too.
+pub fn disclosures(cmp: &SchemaComparison, plan: &SchemaPlan, left_out: &[String]) -> Vec<String> {
+    let mut notes = Vec::new();
+    notes.extend(
+        plan.destructive()
+            .into_iter()
+            .map(|d| format!("destructive: {d}")),
+    );
+    notes.extend(
+        plan.unsupported()
+            .into_iter()
+            .map(|u| format!("not in the script: {u}")),
+    );
+    notes.extend(left_out.iter().map(|o| format!("left out: {o}")));
+    notes.extend(cmp.notes().iter().map(|n| format!("note: {n}")));
+    notes
+}
+
+/// The plan over every difference or only the `tables` named, and the
+/// differences in scope it leaves out.
+pub fn select(cmp: &SchemaComparison, tables: &[String]) -> Result<Selection, String> {
     // The named objects as (namespace, name), and the keys their plan takes:
     // each object and the triggers on it, `selectable_keys_of`'s rule.
     let mut keys = std::collections::HashSet::new();
@@ -70,38 +133,11 @@ pub fn report(
     } else {
         format!(" in {}", tables.join(", "))
     };
-    let mut notes = Vec::new();
-    if plan.is_empty() && left_out.is_empty() {
-        notes.push(format!(
-            "no differences{scope}: {target} already matches {source}"
-        ));
-    } else if plan.is_empty() {
-        // **Apart, though nothing can be scripted.** "No differences" over a
-        // `left out:` line naming one was a contradiction — the app's compare
-        // says the same thing apart (`AgreesExceptNoted`).
-        notes.push(format!(
-            "nothing to script{scope}: {target} differs from {source} only in what is left out below"
-        ));
-    } else {
-        notes.push(format!(
-            "the script makes {target} match {source}: {} — it has not been run",
-            plan.subject()
-        ));
-    }
-    notes.extend(
-        plan.destructive()
-            .into_iter()
-            .map(|d| format!("destructive: {d}")),
-    );
-    notes.extend(
-        plan.unsupported()
-            .into_iter()
-            .map(|u| format!("not in the script: {u}")),
-    );
-    notes.extend(left_out.iter().map(|o| format!("left out: {o}")));
-    notes.extend(cmp.notes().iter().map(|n| format!("note: {n}")));
-    let script = (!plan.is_empty()).then(|| plan.export_script());
-    Ok(Report { script, notes })
+    Ok(Selection {
+        plan,
+        left_out,
+        scope,
+    })
 }
 
 /// The table or view a `--table` names, on either side: as the comparison

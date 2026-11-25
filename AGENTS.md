@@ -147,7 +147,10 @@ substitute for the statement, and none of these is a style preference.
   re-fetch, `cli::exec::ExecRequest::approved` for `schemaic exec` — minted against
   `run_verdict` itself, whose `--yes` answers a `Confirm` and cannot answer a `Block` — and
   `cli::exec::ScriptRequest::approved` for `schemaic exec --script`, minted against
-  `script_verdict` as the app's file request is, `--yes` standing where its script panel stands.
+  `script_verdict` as the app's file request is, `--yes` standing where its script panel stands —
+  and `cli::apply::ApplyRequest::approved` for `schemaic apply`, which runs generated DDL rather
+  than user SQL and so is minted against `apply::verdict`: a read-only target refused outright,
+  the plan printed first, `--yes`, and every object a destructive step touches named.
   `read_only_reason` has no request: it is enforced inside `cli::query::read_only_query`, the one
   headless read path, which both front ends call — inside its streaming sibling `read_only_export`
   behind `schemaic export`, on `stream_query_enforced(…, Enforce::ReadOnly)`, all three on a
@@ -186,7 +189,8 @@ substitute for the statement, and none of these is a style preference.
 - **Themable colours reach reactive styles as `fn() -> Color`**, never a captured `Color`.
 - **Pure logic lives in `schemaic-core` with unit tests**; the UI/app keep thin wrappers.
 - **Generated DDL is never run silently, and never emitted from a second differ** — draft →
-  `ddl::diff` → `emit` → the preview modal → `Db::run_ddl`; `Db::run_server_ddl` for a plan that
+  `ddl::diff` → `emit` → the preview modal → `Db::run_ddl` (headless, `schemaic apply`: the plan
+  printed first, `--yes`, every destructive object named — `apply::verdict`); `Db::run_server_ddl` for a plan that
   creates or drops a **database** (`ddl::is_server_level`), on a connection attached to no
   particular database (`master` on SQL Server) — a `CREATE`/`DROP SCHEMA` runs inside its database
   on the ordinary path; and `Db::run_ddl_piecewise` for the plan SQL Server refuses inside a

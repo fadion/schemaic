@@ -15,44 +15,30 @@ candidates with no decision taken yet. An item moves up only with the user's say
 ## Next release: MCP and `schemaic apply`
 
 The MCP half has landed: the server's resources and prompts are described in the architecture
-files (`architecture/cli/`). What is left is `schemaic apply`, below. Nothing further is decided;
-an item moves up from the list after it only with the user's say-so.
+files (`architecture/cli/`). So has `schemaic apply` itself (`architecture/cli/`); what is left
+of it is `--expect`, below. Nothing further is decided; an item moves up from the list after it
+only with the user's say-so.
 
-### `schemaic apply`
+### `schemaic apply --expect`
 
-Apply what `schemaic compare` prints. This is the largest headless gap: nothing runs DDL without
-the GUI today. Named `apply`, not `migrate`: it makes the target match the source, the
-desired-state sense of `terraform apply`, and `migrate` promises versioned migration files it
-will not have.
+`apply` compares afresh every time it runs, so it has no route for "review now, apply later"
+beyond reading its own printed plan. `--expect` is that route.
 
 **Decided:**
 
-- **It compares again and applies in one step.** `schemaic apply <source> <target>` reads both
-  sides live, as `compare` does, prints the plan, and runs nothing without `--yes`.
-- **A plan file is a check, not an input.** `--expect <file>` compares again and refuses if the
-  fresh plan differs from the file by a byte, so review-now-apply-later runs exactly what was
-  reviewed or nothing. No snapshot format to design or version, and no stale plan can run.
-- **Destructive steps are named, one by one.** `--allow-drop <object>` per object, matched
-  against `SchemaPlan::destructive`; an unnamed destructive step refuses the whole plan. No
-  blanket `--force`.
-- **Its own approved request** (`ApplyRequest::approved`), beside `ExecRequest` and the two
-  `ScriptRequest`s, and it refuses a read-only target outright. What the plan left out (the
-  comparison's omissions) is said on stderr, so a clean run is not read as "they now agree".
-- **The runner is read off the plan, never chosen by the command**: `SchemaPlan::runner`, run
-  through `Db::run_planned`, which is what the GUI's Apply uses.
-- **Exit codes CI can branch on**: applied or nothing to do, the plan differs from `--expect`, an
-  unnamed destructive step, a failed run. On an engine whose DDL is not transactional (MySQL), a
-  failed run says which statements had already gone in.
-- **No MCP tool.** The MCP server never runs DDL; an agent proposes, a person runs `apply`.
+- **A plan file is a check, not an input.** `--expect <file>` takes the script `compare`
+  printed, and `apply` refuses if the fresh plan's script (`SchemaPlan::export_script`, the text
+  both commands print) differs from it by a byte. So what runs is exactly what was reviewed, or
+  nothing does. No snapshot format to design or version, and no stale plan can run.
+- **A mismatch gets an exit code of its own**, so CI can tell "the databases moved since review"
+  from a guard's refusal (3) and a failed run (4). Exit codes are append-only: it takes the next
+  free number.
+- **It adds a check and removes none.** `--yes` and `--allow-destructive` are still required;
+  a reviewed plan is not consent.
 
 **Non-goals:** versioned migrations (a directory of numbered files and an applied-migrations
 table, as Flyway has); a `.sql` file or a snapshot as the source side, which needs a parser or a
 scratch database to introspect and is an item of its own if it is ever wanted.
-
-**Phases:**
-
-1. `schemaic apply` with the printed plan, `--yes`, `--allow-drop` and the read-only refusal.
-2. `--expect`.
 
 ## Under consideration
 
