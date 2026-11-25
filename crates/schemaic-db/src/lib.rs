@@ -3415,6 +3415,33 @@ impl Db {
             Engine::MsSql => mssql::run_server_ddl(self, avoid, stmts, cancel).await,
         }
     }
+
+    /// Run a generated DDL plan on the runner **the plan chose** —
+    /// [`ChangeSet::runner`](schemaic_core::ddl::ChangeSet::runner) or
+    /// `SchemaPlan::runner`. The one dispatch every front end goes through, so
+    /// the GUI's Apply and the headless `apply` cannot pick differently.
+    ///
+    /// `database` is what the plan is about. Under
+    /// [`DdlRunner::Server`](schemaic_core::ddl::DdlRunner::Server) that is
+    /// the database the run must **avoid** connecting to (the one a drop
+    /// removes), and empty for a create, which has nothing to avoid yet.
+    pub async fn run_planned(
+        &self,
+        runner: schemaic_core::ddl::DdlRunner,
+        database: &str,
+        stmts: &[String],
+        cancel: CancellationToken,
+    ) -> Result<(), DdlError> {
+        use schemaic_core::ddl::DdlRunner;
+        match runner {
+            DdlRunner::Server => {
+                let avoid = Some(database).filter(|d| !d.is_empty());
+                self.run_server_ddl(avoid, stmts, cancel).await
+            }
+            DdlRunner::Whole => self.run_ddl(database, stmts, cancel).await,
+            DdlRunner::Piecewise => self.run_ddl_piecewise(database, stmts, cancel).await,
+        }
+    }
 }
 
 /// How many statements the driver may run ahead of the server.
@@ -4712,6 +4739,37 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    /// **`run_planned` goes where the plan says**, which is the whole of it:
+    /// the GUI and the headless `apply` both reach a runner only through it.
+    /// On SQLite the server runner refuses before any I/O and the in-database
+    /// one runs, so one engine tells the two routes apart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_planned_dispatches_on_the_plans_runner() {
+        use schemaic_core::ddl::DdlRunner;
+        let db = Db::from_parts(
+            Engine::Sqlite,
+            String::new(),
+            0,
+            String::new(),
+            String::new(),
+            "file:run_planned_test?mode=memory&cache=shared".to_string(),
+        );
+        let create = ["CREATE TABLE t (id INTEGER PRIMARY KEY);".to_string()];
+        let err = db
+            .run_planned(DdlRunner::Server, "", &create, CancellationToken::new())
+            .await
+            .expect_err("the server runner has no databases on SQLite");
+        assert!(matches!(err.cause, DdlCause::NoDatabases), "{err}");
+        for runner in [DdlRunner::Whole, DdlRunner::Piecewise] {
+            let stmts = [format!(
+                "CREATE TABLE t_{runner:?} (id INTEGER PRIMARY KEY);"
+            )];
+            db.run_planned(runner, "main", &stmts, CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{runner:?}: {e}"));
+        }
     }
 
     // ── The connection's own database ─────────────────────────────────────

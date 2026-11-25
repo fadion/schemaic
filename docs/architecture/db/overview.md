@@ -1817,14 +1817,19 @@ no `avoid` to honour, `master` never being a database it creates or drops. T-SQL
 batch and commits as it runs, `applied` being the index of the one that failed; Stop sends the
 attention, and there is nothing to roll back (`mssql.rs` below).
 Which path a plan takes is **decided where the `Change` still is a `Change`** — `preview_of`
-stamps `DdlScope` onto the preview from `ddl::is_server_level`, `ddl_preview::apply` passes it
-through on the `DdlRunRequest`, and `app/main.rs` branches on it. Asking "is this a `CREATE
-DATABASE`?" of a `Vec<String>` would be the hand-rolled scanner this codebase keeps out.
-**`DdlPreview::whole` rides the same road and picks between the two in-database runners.** It is
-`ChangeSet::runs_whole` — `ddl_is_transactional` and `ddl_rolls_back_as_a_whole` for the engine,
-less any change `ddl::touches_natively_compiled_module` answers yes for — and under
-`DdlScope::Database` the app takes `run_ddl` when it is true and **`run_ddl_piecewise`** when it
-is not. That runner exists because SQL Server refuses every `CREATE`, `ALTER` and `DROP` of a
+stamps `ChangeSet::runner()` (`ddl::DdlRunner`) onto the preview, `ddl_preview::apply` passes it
+through on the `DdlRunRequest`, and `app/main.rs` hands it to **`run_planned`**, the one
+dispatch on it: `Server` takes `run_server_ddl` with the request's `database` as the one to
+avoid (`None` when empty — a create has nothing to avoid yet), `Whole` takes `run_ddl`,
+`Piecewise` takes `run_ddl_piecewise` (`run_planned_dispatches_on_the_plans_runner`). Asking
+"is this a `CREATE DATABASE`?" of a `Vec<String>` would be the hand-rolled scanner this codebase
+keeps out. The dispatch sits here rather than in the app so the headless `schemaic apply`
+(`docs/roadmap.md`) takes the same runner the GUI's Apply does without re-deriving it.
+**`ChangeSet::runs_whole` picks between the two in-database runners.** It is
+`ddl_is_transactional` and `ddl_rolls_back_as_a_whole` for the engine, less any change
+`ddl::touches_natively_compiled_module` answers yes for, and `DdlRunner::of` turns a plan that
+is not server-level into `Whole` when it is true and **`Piecewise`** when it is not. That runner
+exists because SQL Server refuses every `CREATE`, `ALTER` and `DROP` of a
 natively compiled procedure, function or trigger inside a user transaction (Msg 12331, on 2022
 and 2025), and `run_ddl` wrapped every SQL Server plan in one — so no edit, create or drop of such
 a module could be applied at all. On SQL Server it is `mssql::run_ddl` with `whole: false` (see
@@ -1842,8 +1847,8 @@ name alone being unable to say (`a_plan_touching_a_natively_compiled_module_does
 `a_natively_compiled_module_is_edited_created_and_dropped_through_its_plan`, which Azure SQL
 Database skips for wanting a memory-optimised filegroup).
 `DdlPreview::qualified` is read off the same set and is **not** the same question: it says whether
-the plan is *in* a database, and an account change answers `Database` to the first and `false` to
-the second — server-wide, but on the in-database runner.
+the plan is *in* a database, and an account change answers `Whole` or `Piecewise` to the first
+and `false` to the second — server-wide, but on an in-database runner.
 **The refresh branches with it**, and that is not bookkeeping: what a server-level plan changed
 is the connection's *list* of databases, so it calls `refresh_schema` (re-list) where an
 ordinary plan calls `refresh_db(database)`. Left on the latter, a drop re-introspected a name
@@ -1877,8 +1882,8 @@ so they call it through `refresh_after_run`, a slot filled once it exists
 (`ddl_changes_the_schema_and_data_does_not`,
 `ddl_inside_an_open_transaction_waits_for_it_to_end`). A `CREATE`/`DROP DATABASE` from the
 editor still needs the SCHEMA header's Refresh.
-**An account plan needs a third refresh on top of whichever branch it took.** It runs the
-`Database` route (`ddl::is_account_change`), whose refresh re-introspects a *schema* and knows
+**An account plan needs a third refresh on top of whichever branch it took.** It runs on an
+in-database runner (`ddl::is_account_change`), whose refresh re-introspects a *schema* and knows
 nothing about `mysql.user` — so a created account never appeared and a dropped one stayed on the
 list until the browser was closed and reopened. `app/main.rs` therefore re-fetches the account
 list after a successful apply when the browser is open, and puts the selection back to **nothing**

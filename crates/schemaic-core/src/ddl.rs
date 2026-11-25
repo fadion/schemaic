@@ -4801,6 +4801,45 @@ pub fn is_server_level(change: &Change) -> bool {
     )
 }
 
+/// Which of `Db`'s three DDL runners a plan goes to.
+///
+/// **A property of the plan, never the caller's choice.** By the time a plan
+/// reaches a runner it is a list of strings, and asking "is this a
+/// `CREATE DATABASE`?" of a string is the hand-rolled scanner this codebase
+/// keeps out — so the answer is taken here, where each `Change` is still a
+/// `Change`, by [`ChangeSet::runner`] and `compare::SchemaPlan::runner`. The
+/// GUI's preview and the headless `apply` both read it, and `Db::run_planned`
+/// is the one place that dispatches on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DdlRunner {
+    /// `Db::run_server_ddl`: a database's create or drop
+    /// ([`is_server_level`]), on a connection attached to no particular
+    /// database and outside any transaction.
+    Server,
+    /// `Db::run_ddl`: inside the database, in the one transaction the engine
+    /// wraps a plan in ([`ChangeSet::runs_whole`]).
+    Whole,
+    /// `Db::run_ddl_piecewise`: inside the database, a statement at a time —
+    /// MySQL's every plan, and a SQL Server plan that touches a natively
+    /// compiled module.
+    Piecewise,
+}
+
+impl DdlRunner {
+    /// The runner for a plan holding `changes`, whose sets answer `runs_whole`.
+    /// Server-level wins over both: such a plan runs outside a transaction
+    /// whatever the engine's other plans do.
+    pub fn of<'a>(mut changes: impl Iterator<Item = &'a Change>, runs_whole: bool) -> Self {
+        if changes.any(is_server_level) {
+            DdlRunner::Server
+        } else if runs_whole {
+            DdlRunner::Whole
+        } else {
+            DdlRunner::Piecewise
+        }
+    }
+}
+
 /// Does `change` create, alter or drop a **natively compiled module** — a SQL
 /// Server procedure, function or trigger declared `WITH NATIVE_COMPILATION`?
 ///
@@ -8952,6 +8991,12 @@ impl ChangeSet {
         ddl_is_transactional(self.dialect)
             && ddl_rolls_back_as_a_whole(self.dialect)
             && !self.changes.iter().any(touches_natively_compiled_module)
+    }
+
+    /// Which runner this plan takes — see [`DdlRunner`]. Read off the
+    /// changes, so no caller chooses it.
+    pub fn runner(&self) -> DdlRunner {
+        DdlRunner::of(self.changes.iter(), self.runs_whole())
     }
 
     /// The sentence a plan that does **not** [`run whole`](Self::runs_whole)
@@ -38534,6 +38579,120 @@ mod tsql_routine_plan_tests {
             let cs = drop_routine(&proc_r(), d);
             assert!(cs.runs_whole(), "{d:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod runner_tests {
+    use super::*;
+    use crate::compare::SchemaPlan;
+
+    fn table(dialect: SqlDialect) -> ChangeSet {
+        single("orders", None, dialect, Change::TruncateTable)
+    }
+
+    fn drop_db(dialect: SqlDialect) -> ChangeSet {
+        server_level(
+            "shop",
+            dialect,
+            Change::DropDatabase {
+                name: "shop".into(),
+            },
+        )
+    }
+
+    fn native_proc_drop() -> ChangeSet {
+        let r = crate::schema::RoutineInfo {
+            name: "np".into(),
+            schema: Some("dbo".into()),
+            kind: crate::schema::RoutineKind::Procedure,
+            body: "BEGIN ATOMIC WITH (LANGUAGE = N'us_english') SELECT 1 END".into(),
+            tsql: crate::schema::TsqlRoutine {
+                options: vec![
+                    crate::schema::TsqlRoutineOption::NativeCompilation,
+                    crate::schema::TsqlRoutineOption::SchemaBinding,
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        drop_routine(&r, SqlDialect::MsSql)
+    }
+
+    /// **A database's create or drop takes the server-level runner on every
+    /// engine, whatever its transactions promise** — PostgreSQL's plans run
+    /// whole, and a `DROP DATABASE` sent down that route runs on a connection
+    /// pointed at the database it removes.
+    #[test]
+    fn a_server_level_change_takes_the_server_runner_on_every_engine() {
+        for d in [SqlDialect::MySql, SqlDialect::Postgres, SqlDialect::MsSql] {
+            assert_eq!(drop_db(d).runner(), DdlRunner::Server, "{d:?}");
+        }
+        let create = server_level(
+            "shop",
+            SqlDialect::Postgres,
+            Change::CreateDatabase(Box::new(DatabaseDraft::blank("shop"))),
+        );
+        assert_eq!(create.runner(), DdlRunner::Server);
+    }
+
+    /// The in-database plans split on [`ChangeSet::runs_whole`]: one
+    /// transaction where the engine gives one, a statement at a time where it
+    /// does not (MySQL) or where the plan refuses it (a natively compiled
+    /// module).
+    #[test]
+    fn an_in_database_plan_runs_whole_or_piecewise_as_runs_whole_answers() {
+        for d in [SqlDialect::Postgres, SqlDialect::Sqlite, SqlDialect::MsSql] {
+            assert_eq!(table(d).runner(), DdlRunner::Whole, "{d:?}");
+        }
+        assert_eq!(table(SqlDialect::MySql).runner(), DdlRunner::Piecewise);
+        assert_eq!(native_proc_drop().runner(), DdlRunner::Piecewise);
+    }
+
+    /// An account is server-wide but takes the **in-database** runner — a
+    /// PostgreSQL grant has to run in the database whose catalogue holds the
+    /// object (`is_account_change`).
+    #[test]
+    fn an_account_change_takes_the_in_database_runner() {
+        let cs = account(
+            "app",
+            SqlDialect::Postgres,
+            Change::CreateAccount(Box::new(crate::users::AccountDraft {
+                name: "app".into(),
+                ..Default::default()
+            })),
+        );
+        assert_eq!(cs.runner(), DdlRunner::Whole);
+    }
+
+    /// A plan is one run, so it takes the strongest of its sets' answers: any
+    /// server-level change makes it server-level, and one set that cannot run
+    /// whole takes the whole plan out of the transaction.
+    #[test]
+    fn a_plan_takes_the_runner_every_one_of_its_sets_allows() {
+        let plan = |dialect, sets: Vec<ChangeSet>| SchemaPlan {
+            sets,
+            dialect,
+            ..Default::default()
+        };
+        let pg = SqlDialect::Postgres;
+        assert_eq!(
+            plan(pg, vec![table(pg), table(pg)]).runner(),
+            DdlRunner::Whole
+        );
+        assert_eq!(
+            plan(pg, vec![table(pg), drop_db(pg)]).runner(),
+            DdlRunner::Server
+        );
+        let ms = SqlDialect::MsSql;
+        assert_eq!(
+            plan(ms, vec![table(ms), native_proc_drop()]).runner(),
+            DdlRunner::Piecewise
+        );
+        let my = SqlDialect::MySql;
+        assert_eq!(plan(my, vec![table(my)]).runner(), DdlRunner::Piecewise);
+        // Nothing to run is still a plan for its engine, and runs as one.
+        assert_eq!(plan(pg, Vec::new()).runner(), DdlRunner::Whole);
     }
 }
 

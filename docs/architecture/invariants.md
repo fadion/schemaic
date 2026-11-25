@@ -1350,8 +1350,10 @@ Re-introducing the anti-patterns these guard against is a regression:
   `ChangeSet::emit` → `ddl_preview::preview_container`, and it is a second *runner* rather than a
   second emitter — the two statements can take neither of `run_ddl`'s commitments (see it above).
   `Db::run_ddl_piecewise` is a third runner on the same rule — `run_ddl` with its transaction left
-  out, for the plan SQL Server refuses inside one — and the plan chooses it
-  (`ChangeSet::runs_whole`), never the caller.
+  out, for the plan SQL Server refuses inside one — and the plan chooses among the three
+  (`ChangeSet::runner`, a `ddl::DdlRunner` built from `is_server_level` and `runs_whole`), never
+  the caller: `Db::run_planned` is the one dispatch on that answer, there so the planned headless
+  `schemaic apply` (`docs/roadmap.md`) takes the runner the GUI's Apply takes without re-deriving it.
   Don't add a path that builds `ALTER`/`CREATE`/`DROP` text somewhere else, and
   don't add one that applies a plan without the preview — the preview is where the destructive
   consequence is stated in plain language and where "Open in editor" hands the script over.
@@ -1383,8 +1385,8 @@ Re-introducing the anti-patterns these guard against is a regression:
   belongs to, a plan's title being a count rather than a name, but no *statement* is built there. **And the UI it has now is on the written side of the rule too**:
   `ui/compare_view.rs` builds a `SchemaPlan` from what is ticked and hands it to
   `ddl_preview::preview_of_plan`, which fills the same `DdlPreview` a one-table designer edit fills —
-  so a compare plan takes the same preview, the same Apply and the same `Db::run_ddl`, and reads its
-  `scope` and `whole` off every set's changes rather than letting the caller pick a runner. A compare that
+  so a compare plan takes the same preview, the same Apply and the same `Db::run_planned`, and reads
+  its `runner` off every set's changes (`SchemaPlan::runner`) rather than letting the caller pick one. A compare that
   applied its own plan without the preview would be the path this rule forbids, and the aggregate is
   where doing so would be cheapest: it already holds every statement in order. **`schemaic compare`
   is on the written side as `cli::dump` is**: it prints the same plan's `export_script()` to stdout

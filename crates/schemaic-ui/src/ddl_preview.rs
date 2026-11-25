@@ -250,13 +250,9 @@ pub(crate) fn preview_of(
         // forgot would send a `DROP DATABASE` down the in-database route — where
         // PostgreSQL refuses it and MySQL runs it on a connection pointed at the
         // database it just removed.
-        scope: if cs.changes.iter().any(schemaic_core::ddl::is_server_level) {
-            crate::DdlScope::Server
-        } else {
-            crate::DdlScope::Database
-        },
+        runner: cs.runner(),
         subject: subject.into(),
-        // Off the change set, like `scope` above — but a *different* question:
+        // Off the change set, like `runner` above — but a *different* question:
         // see `DdlPreview::qualified`. An account is server-wide and takes the
         // in-database runner, so the two answers differ for exactly this case.
         qualified: !cs.changes.iter().any(schemaic_core::ddl::is_server_level)
@@ -283,11 +279,11 @@ pub(crate) fn preview_of(
         // is the statement that runs — true again as of
         // `the_sql_box_shows_the_statement_that_runs`, and false for as long as
         // `open_preview` seeded the box from this field instead. Read off the
-        // change set, like `scope` below, so a third exit from this modal
+        // change set, like `runner` above, so a third exit from this modal
         // inherits the rule instead of having to remember it.
         script: cs.export_script(),
         read_only,
-        // Off the change set, like `scope` above and for the same reason: a
+        // Off the change set, like `runner` above and for the same reason: a
         // caller that had to remember to say is a caller that will one day
         // forget.
         dialect: cs.dialect,
@@ -309,10 +305,10 @@ pub(crate) fn preview_of(
 /// the same `Db::run_ddl` as one table's designer edit, which is the point — a
 /// second apply path is the thing the DDL invariant exists to prevent.
 ///
-/// **`scope` and `qualified` are read off every set's changes**, not the first
-/// one's and not the caller's, for the reason [`preview_of`] gives: the path
-/// that had to remember is the path that forgets. A comparison produces neither
-/// a server-level nor an account change today — it compares objects *within* a
+/// **`runner` is read off every set's changes** (`SchemaPlan::runner`), not
+/// the first one's and not the caller's, for the reason [`preview_of`] gives:
+/// the path that had to remember is the path that forgets. A comparison
+/// produces no server-level change today — it compares objects *within* a
 /// database — but asking the plan rather than assuming that is what keeps the
 /// answer right if it ever grows one.
 ///
@@ -327,19 +323,10 @@ pub(crate) fn preview_of_plan(
     plan: &schemaic_core::compare::SchemaPlan,
     read_only: bool,
 ) -> DdlPreview {
-    let server_level = plan
-        .sets
-        .iter()
-        .flat_map(|s| s.changes.iter())
-        .any(schemaic_core::ddl::is_server_level);
     DdlPreview {
         conn_id,
         database: database.to_string(),
-        scope: if server_level {
-            crate::DdlScope::Server
-        } else {
-            crate::DdlScope::Database
-        },
+        runner: plan.runner(),
         subject: subject.into(),
         // **Never qualified.** `qualified` asks "does `subject` live *in*
         // `database`, so the title may write `database.subject`?" — and a
@@ -396,18 +383,18 @@ pub(crate) fn preview_of_plan(
 /// Send a **container** change — a database or a namespace — to the preview.
 ///
 /// The counterpart of [`preview_change`] for the four changes that have no
-/// table: `ddl::server_level` builds the set, and [`preview_of`] reads the scope
-/// back off it, so a caller here cannot get the run path wrong by forgetting to
-/// say which one it wanted.
+/// table: `ddl::server_level` builds the set, and [`preview_of`] reads the
+/// runner back off it, so a caller here cannot get the run path wrong by
+/// forgetting to say which one it wanted.
 ///
-/// `database` is what the plan is *about*, which under [`crate::DdlScope::Server`]
+/// `database` is what the plan is *about*, which under [`crate::DdlRunner::Server`]
 /// is deliberately not the database the statements run on — see
 /// [`crate::DdlRunRequest::database`].
 /// **Built against the connection the plan was raised on**, not against
 /// whichever the switcher points at now — the same rule [`preview_account`]
 /// states, and this is where it was missing. `database` comes off the target
 /// too: for a namespace it is the database the plan runs in. For a database it
-/// is what [`crate::DdlScope::Server`] must *avoid* connecting to — the empty
+/// is what [`crate::DdlRunner::Server`] must *avoid* connecting to — the empty
 /// string for a create, where nothing exists yet, and the database being
 /// dropped for a drop ([`crate::overlays::drop_database_target`]), since an
 /// empty one there let PostgreSQL's maintenance connection open the very
@@ -437,8 +424,8 @@ pub(crate) fn container_preview(
 ///
 /// The counterpart of [`preview_container`] for the seven changes that have no
 /// table *and* are not server-level: `ddl::account` builds the set, and
-/// [`preview_of`] reads the scope back off it, which for these is
-/// [`crate::DdlScope::Database`]. That is not an accident of the default — see
+/// [`preview_of`] reads the runner back off it, which for these is an
+/// in-database one, never [`crate::DdlRunner::Server`]. That is no accident — see
 /// `ddl::is_account_change` for why a PostgreSQL grant has to run in the
 /// database whose catalogue holds the object it names.
 ///
@@ -507,7 +494,7 @@ impl From<&crate::DatabaseTarget> for PlanTarget {
             // Where the resulting plan runs: a namespace is created **in** its
             // database, a database is created on a server-level connection that
             // names none. The empty string is not a placeholder standing in for
-            // a real value — under `crate::DdlScope::Server` the field is what
+            // a real value — under `crate::DdlRunner::Server` the field is what
             // the run must *avoid*, and there is nothing to avoid when nothing
             // exists yet. (This was `database_editor::plan_database`, called at
             // the one site that is now this conversion.)
@@ -914,9 +901,8 @@ fn apply(d: DdlUi, conn: ConnUi, run_ddl: DdlFn) {
         DdlRunRequest {
             conn_id: p.conn_id,
             database: p.database.clone(),
-            scope: p.scope,
+            runner: p.runner,
             statements: p.statements.clone(),
-            whole: p.whole,
             after_commit: p.after_commit.clone(),
         },
         Rc::new(move |res| {
@@ -973,7 +959,7 @@ fn connection_label(connections: RwSignal<Vec<Connection>>, conn_id: u64) -> Str
 /// *is* the database — so the usual `db.subject` would read `.schemaic_probe`, a
 /// qualifier with nothing on its left.
 ///
-/// **And an account is not in a database either.** `DdlScope` answers which
+/// **And an account is not in a database either.** `DdlRunner` answers which
 /// *runner* a plan takes, and an account change deliberately takes the ordinary
 /// in-database one (`ddl::is_account_change` — a PostgreSQL grant has to run in
 /// the database whose catalogue holds the object). It inherited the qualifier as
@@ -1224,9 +1210,9 @@ pub(crate) fn ddl_preview_overlay(
                     // tab's database — which is why the escape hatch does not
                     // try to pick a database on their behalf out of a list it
                     // does not have here.
-                    let open_db = match p.scope {
-                        crate::DdlScope::Server => None,
-                        crate::DdlScope::Database => {
+                    let open_db = match p.runner {
+                        crate::DdlRunner::Server => None,
+                        crate::DdlRunner::Whole | crate::DdlRunner::Piecewise => {
                             Some(p.database.clone()).filter(|d| !d.is_empty())
                         }
                     };
@@ -4178,7 +4164,7 @@ mod tests {
             },
         );
         let p = preview_of(1, "shop", "shop", &server, false);
-        assert_eq!(p.scope, crate::DdlScope::Server);
+        assert_eq!(p.runner, crate::DdlRunner::Server);
         assert_eq!(p.dialect, SqlDialect::Postgres);
 
         // And a create, whose `database` is empty rather than its target — the
@@ -4189,7 +4175,7 @@ mod tests {
             Change::CreateDatabase(Box::new(DatabaseDraft::blank("shop"))),
         );
         let p = preview_of(1, "", "shop", &create, false);
-        assert_eq!(p.scope, crate::DdlScope::Server);
+        assert_eq!(p.runner, crate::DdlRunner::Server);
         assert_eq!(p.dialect, SqlDialect::MySql);
 
         // An ordinary in-database plan is the other half, and the one a wrong
@@ -4197,7 +4183,7 @@ mod tests {
         let table =
             schemaic_core::ddl::single("orders", None, SqlDialect::MySql, Change::TruncateTable);
         let p = preview_of(1, "shop", "orders", &table, false);
-        assert_eq!(p.scope, crate::DdlScope::Database);
+        assert_eq!(p.runner, crate::DdlRunner::Piecewise);
         assert_eq!(p.dialect, SqlDialect::MySql);
     }
 
@@ -4231,10 +4217,10 @@ mod tests {
             })),
         );
         let p = preview_of(1, "shop", "app@%", &account, false);
-        assert_eq!(
-            p.scope,
-            crate::DdlScope::Database,
-            "the runner is unchanged"
+        assert_ne!(
+            p.runner,
+            crate::DdlRunner::Server,
+            "the runner is an in-database one"
         );
         assert!(!p.qualified);
         assert_eq!(
@@ -4298,7 +4284,7 @@ mod tests {
         );
         // The runner is still the in-database one: a comparison compares
         // objects *within* a database and produces no server-level change.
-        assert_eq!(p.scope, crate::DdlScope::Database);
+        assert_ne!(p.runner, crate::DdlRunner::Server);
     }
 
     /// Every field of the preview comes off the plan, and the two text lists
@@ -4449,7 +4435,7 @@ mod tests {
         let plan = schemaic_core::compare::SchemaPlan::default();
         let p = preview_of_plan(1, "shop", "0 objects", &plan, false);
         assert!(!p.qualified);
-        assert_eq!(p.scope, crate::DdlScope::Database);
+        assert_ne!(p.runner, crate::DdlRunner::Server);
         assert!(p.statements.is_empty());
         assert!(p.changes.is_empty());
         assert!(p.destructive.is_empty());

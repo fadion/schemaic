@@ -1105,7 +1105,7 @@ impl ObjectTarget {
 /// owner where the engine has owners. They stay distinguishable rather than
 /// being folded into "a container" because the two are **not the same statement
 /// at the same level** — a database is server-level and a namespace is not (see
-/// [`DdlScope`]), and on MySQL the first exists and the second does not.
+/// [`DdlRunner::Server`]), and on MySQL the first exists and the second does not.
 ///
 /// **A PostgreSQL extension rides the same modal** though it contains nothing:
 /// its picker is this form's one shape — a name, a chevron of what the server
@@ -1148,7 +1148,7 @@ pub struct DatabaseTarget {
     pub kind: ContainerKind,
     /// The database a new **namespace** or **extension** goes in, and what the
     /// plan then runs against. `None` for [`ContainerKind::Database`], which is server-level
-    /// and has no database to run in — see [`DdlScope::Server`].
+    /// and has no database to run in — see [`DdlRunner::Server`].
     pub database: Option<String>,
     pub dialect: SqlDialect,
     pub read_only: bool,
@@ -1286,21 +1286,22 @@ impl DesignerTab {
 pub struct DdlPreview {
     pub conn_id: u64,
     pub database: String,
-    /// Where this plan runs — see [`DdlScope`]. Carried on the preview so
+    /// Which runner this plan takes — [`DdlRunner`], read off the change set
+    /// by `ddl_preview::preview_of`. Carried on the preview so
     /// `ddl_preview::apply` passes it straight through to the request, rather
     /// than the app re-deriving it from statements it can only see as strings.
-    pub scope: DdlScope,
+    pub runner: DdlRunner,
     /// What the plan is about, for the title ("orders", or a new table's name).
     pub subject: String,
     /// Does `subject` live **in** `database`, so the title may write
     /// `database.subject`?
     ///
-    /// Not the same question as [`DdlScope`], which decides which *runner* the
+    /// Not the same question as [`DdlRunner`], which decides which *runner* the
     /// plan takes. An account change takes the in-database runner (a PostgreSQL
     /// grant has to run in the database whose catalogue holds the object) and is
     /// nonetheless server-wide, so it inherited a qualifier that reads as a
     /// scope it does not have: `CREATE USER 'app'@'%'` titled `shop.app@%`.
-    /// Read off the change set by `ddl_preview::preview_of`, like `scope`.
+    /// Read off the change set by `ddl_preview::preview_of`, like `runner`.
     pub qualified: bool,
     /// One plain-language line per change.
     pub changes: Vec<String>,
@@ -1364,10 +1365,10 @@ pub struct DdlPreview {
     pub dialect: SqlDialect,
     /// Does the plan run **whole or not at all** — see
     /// [`schemaic_core::ddl::ChangeSet::runs_whole`]. Off the change set, like
-    /// `scope`: it picks the runner (`Db::run_ddl` or `Db::run_ddl_piecewise`)
-    /// and decides whether Stop is offered, and both have to be the plan's
-    /// answer — a SQL Server plan touching a natively compiled module runs
-    /// outside a transaction although the engine's other plans do not.
+    /// `runner`, which it also feeds: it decides whether Stop is offered, and
+    /// that has to be the plan's answer — a SQL Server plan touching a natively
+    /// compiled module runs outside a transaction although the engine's other
+    /// plans do not.
     pub whole: bool,
     /// What runs **after the plan commits**, on a connection of its own:
     /// `(table, batch)` per table whose columns the plan moves —
@@ -1378,41 +1379,23 @@ pub struct DdlPreview {
     pub after_commit: Vec<(String, String)>,
 }
 
-/// Where a DDL plan runs, and therefore what has to be re-read afterwards.
-///
-/// **Not a detail of the statements — a property of the plan**, decided by
-/// `schemaic_core::ddl::is_server_level` where the `Change` is still a `Change`.
-/// By the time a plan reaches the app it is a `Vec<String>`, and asking "is this
-/// a `CREATE DATABASE`?" of a string is the hand-rolled scanner the architecture
-/// keeps out of this codebase.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum DdlScope {
-    /// Runs **inside** [`DdlRunRequest::database`], in a transaction where the
-    /// engine has one, and that database is re-introspected afterwards. Every
-    /// plan the designer and the object editors build.
-    #[default]
-    Database,
-    /// Runs at the **server** level: `CREATE DATABASE` / `DROP DATABASE`, which
-    /// cannot run on a connection to the database they are about and which
-    /// PostgreSQL refuses inside a transaction. Takes `Db::run_server_ddl`, and
-    /// afterwards the connection's database *list* is what changed — so the
-    /// refresh re-lists rather than re-introspecting a database that may be gone.
-    Server,
-}
+/// Which runner a DDL plan takes, and therefore what has to be re-read
+/// afterwards: a [`DdlRunner::Server`] plan changes the connection's *list* of
+/// databases, every other plan the one database it ran in. Decided in
+/// `schemaic-core` (`ChangeSet::runner`), never by a caller.
+pub use schemaic_core::ddl::DdlRunner;
 
 /// Run a generated DDL plan against a database.
 pub struct DdlRunRequest {
     pub conn_id: u64,
-    /// The database the plan is about. Under [`DdlScope::Server`] this is the
+    /// The database the plan is about. Under [`DdlRunner::Server`] this is the
     /// one the run must *not* connect to, rather than the one it runs on: the
     /// database being dropped for a drop, and the empty string for a create,
     /// where there is nothing yet to avoid.
     pub database: String,
-    pub scope: DdlScope,
+    /// [`DdlPreview::runner`], passed through to `Db::run_planned`.
+    pub runner: DdlRunner,
     pub statements: Vec<String>,
-    /// [`DdlPreview::whole`], passed through: under [`DdlScope::Database`],
-    /// `true` takes `Db::run_ddl` and `false` `Db::run_ddl_piecewise`.
-    pub whole: bool,
     /// [`DdlPreview::after_commit`], passed through: each batch runs through
     /// `Db::refresh_elsewhere` once the plan is in, and what it could not do
     /// is [`DdlOutcome::Applied`]'s note.

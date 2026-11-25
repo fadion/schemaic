@@ -320,7 +320,7 @@ pub(crate) fn focused_database_on(tabs_ui: &TabsUi, active_conn: u64) -> Option<
 }
 
 /// The target the schema tree's **Drop database** runs against: server-level,
-/// where `DdlScope::Server` wants the database the run must *avoid* — the one
+/// where `DdlRunner::Server` wants the database the run must *avoid* — the one
 /// being dropped. It carried none, so on PostgreSQL the maintenance
 /// connection tried the connection's configured database first, which is
 /// the one being dropped, and the server refused to drop the currently open

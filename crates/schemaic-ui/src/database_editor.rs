@@ -16,7 +16,7 @@
 //!   count: a container is dropped from its own row's menu, and no engine
 //!   offers a rename that is safe to perform. The footer counts nothing, so it
 //!   says what will be made instead.
-//! * **A database's plan is server-level** ([`crate::DdlScope::Server`]) and a
+//! * **A database's plan is server-level** ([`crate::DdlRunner::Server`]) and a
 //!   namespace's is not. Both leave here through [`ddl_preview::preview_container`],
 //!   which reads that off the change rather than taking it from this form.
 //! * **It has two homes.** The schema tree's `Create ▸` submenu raises it, and so
@@ -807,7 +807,7 @@ mod tests {
     }
 
     /// A new database has no database to run in, and that is the field
-    /// `DdlScope::Server` reads as what the run must *avoid* — so it has to be
+    /// `DdlRunner::Server` reads as what the run must *avoid* — so it has to be
     /// empty rather than carrying some plausible-looking name.
     ///
     /// Asked of the conversion that now owns the rule (this was

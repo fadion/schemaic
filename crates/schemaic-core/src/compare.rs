@@ -2039,6 +2039,15 @@ impl SchemaPlan {
             && self.sets.iter().all(ChangeSet::runs_whole)
     }
 
+    /// Which runner the plan takes — [`ddl::DdlRunner`], read off every set's
+    /// changes, since the plan is one run.
+    pub fn runner(&self) -> ddl::DdlRunner {
+        ddl::DdlRunner::of(
+            self.sets.iter().flat_map(|s| s.changes.iter()),
+            self.runs_whole(),
+        )
+    }
+
     /// Every destructive consequence, in plan order, **each named for the
     /// object it happens to**.
     ///

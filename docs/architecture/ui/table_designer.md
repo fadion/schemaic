@@ -268,8 +268,8 @@ one, `close_editors` and `modals::ddl_editors_up` — each hand-written, and
 **alone** and asserts all three see it. So they agree because something checks, which is the most
 that is available while the nine are nine signals rather than one enumerable thing; nothing
 structural stops a tenth editor being added to two of the three.
-**`DdlPreview::qualified` is a *different* question to `scope`, and both are read off the change
-set.** `scope` says which runner a plan takes; `qualified` says whether the plan is *in* a
+**`DdlPreview::qualified` is a *different* question to `runner`, and both are read off the change
+set.** `runner` says which runner a plan takes; `qualified` says whether the plan is *in* a
 database and so whether the title bar writes `db.subject`. An account change is the case where
 they differ: it deliberately takes the ordinary in-database runner (`ddl::is_account_change`),
 and it inherited the qualifier as a side effect, so `CREATE USER 'app'@'%'` — server-wide on
@@ -287,9 +287,9 @@ as if `shop` held an object called that
 `compare::SchemaPlan`, and `DdlPreview` needed **nothing added** to carry one: every field it
 holds was already flat text, and a plan answers each of them — the statements as its sets'
 statements in order, the prose lists with the object named per line. So a twelve-object migration
-reaches the same modal, the same Apply and the same `Db::run_ddl` as one table's designer edit —
+reaches the same modal, the same Apply and the same `Db::run_planned` as one table's designer edit —
 a second apply path being precisely what the DDL invariant forbids.
-`scope` is read off **every** set's changes rather than the first set's or the caller's, for the
+`runner` is read off **every** set's changes (`SchemaPlan::runner`) rather than the first set's or the caller's, for the
 reason `preview_of` gives; a comparison produces no server-level change today, and asking the
 plan rather than assuming that is what keeps the answer right if it ever grows one.
 **`qualified` is `false` unconditionally**, and it is the one field this counterpart does not

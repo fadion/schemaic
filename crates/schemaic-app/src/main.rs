@@ -11701,7 +11701,7 @@ fn app_view(
                         let refresh_schema = refresh_schema.clone();
                         let principals_refresh = principals_refresh.clone();
                         let database = req.database.clone();
-                        let scope = req.scope;
+                        let runner = req.runner;
                         let token = CancellationToken::new();
                         *ddl_token.borrow_mut() = Some(token.clone());
                         // The write log: the plan as previewed, and how it
@@ -11735,7 +11735,7 @@ fn app_view(
                                 // that failed halfway still moved the schema out
                                 // from under us.
                                 if changed {
-                                    match scope {
+                                    match runner {
                                         // **A different refresh, not a different
                                         // argument to the same one.** What
                                         // changed here is the connection's
@@ -11747,14 +11747,15 @@ fn app_view(
                                         // heard of. Either way it finds no node
                                         // and returns, leaving the tree showing
                                         // a database that is gone.
-                                        schemaic_ui::DdlScope::Server => (refresh_schema)(),
-                                        schemaic_ui::DdlScope::Database => {
+                                        schemaic_ui::DdlRunner::Server => (refresh_schema)(),
+                                        schemaic_ui::DdlRunner::Whole
+                                        | schemaic_ui::DdlRunner::Piecewise => {
                                             (refresh_db)(database.clone())
                                         }
                                     }
                                     // **And the accounts, if the browser is
                                     // looking at them.** An account plan takes
-                                    // the `Database` route above, whose refresh
+                                    // an in-database runner above, whose refresh
                                     // re-introspects a *schema* — it knows
                                     // nothing about `mysql.user`, so a created
                                     // account never appeared and a dropped one
@@ -11779,28 +11780,14 @@ fn app_view(
                         // Owned copies: the plan crosses onto a runtime worker,
                         // and the `Rc` holding it can't.
                         let (database, statements) = (req.database.clone(), req.statements.clone());
-                        let whole = req.whole;
                         let after_commit = req.after_commit.clone();
                         handle.spawn(async move {
-                            let out = match scope {
-                                // The database named here is what the run must
-                                // **avoid** connecting to, not what it runs on —
-                                // see `Db::run_server_ddl`. Empty for a create,
-                                // which has nothing to avoid yet.
-                                schemaic_ui::DdlScope::Server => {
-                                    let avoid = Some(database.as_str()).filter(|d| !d.is_empty());
-                                    db.run_server_ddl(avoid, &statements, token).await
-                                }
-                                // Read off the plan (`ChangeSet::runs_whole`):
-                                // SQL Server refuses a natively compiled
-                                // module's DDL inside a transaction.
-                                schemaic_ui::DdlScope::Database if whole => {
-                                    db.run_ddl(&database, &statements, token).await
-                                }
-                                schemaic_ui::DdlScope::Database => {
-                                    db.run_ddl_piecewise(&database, &statements, token).await
-                                }
-                            };
+                            // The runner the plan chose (`ChangeSet::runner`),
+                            // dispatched in the one place every front end
+                            // shares. Under `Server`, `database` is what the run
+                            // must **avoid** connecting to — see
+                            // `Db::run_planned`.
+                            let out = db.run_planned(runner, &database, &statements, token).await;
                             let changed = schemaic_db::ddl_changed_schema(&out);
                             // **Once the plan is in, and only then**: the
                             // refresh of other databases' `SELECT *` views

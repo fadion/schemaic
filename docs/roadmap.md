@@ -38,8 +38,8 @@ will not have.
 - **Its own approved request** (`ApplyRequest::approved`), beside `ExecRequest` and the two
   `ScriptRequest`s, and it refuses a read-only target outright. What the plan left out (the
   comparison's omissions) is said on stderr, so a clean run is not read as "they now agree".
-- **The runner is read off the plan, never chosen by the command** — the same function the
-  GUI's preview uses, in `schemaic-core`.
+- **The runner is read off the plan, never chosen by the command**: `SchemaPlan::runner`, run
+  through `Db::run_planned`, which is what the GUI's Apply uses.
 - **Exit codes CI can branch on**: applied or nothing to do, the plan differs from `--expect`, an
   unnamed destructive step, a failed run. On an engine whose DDL is not transactional (MySQL), a
   failed run says which statements had already gone in.
@@ -51,10 +51,8 @@ scratch database to introspect and is an item of its own if it is ever wanted.
 
 **Phases:**
 
-1. Move the runner choice into `schemaic-core`: the app's dispatch on the preview's scope and
-   `whole` reads one core answer, and `schemaic-db` runs it.
-2. `schemaic apply` with the printed plan, `--yes`, `--allow-drop` and the read-only refusal.
-3. `--expect`.
+1. `schemaic apply` with the printed plan, `--yes`, `--allow-drop` and the read-only refusal.
+2. `--expect`.
 
 ## Under consideration
 

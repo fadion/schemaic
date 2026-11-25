@@ -226,7 +226,16 @@ the kind of claim a later edit builds a real bug on;
 yet. `is_server_level` splits them again along a different seam — the database pair
 runs on a connection that names no database (on SQL Server, one attached to `master`) and
 outside any transaction, the namespace pair on
-the ordinary in-database path — which is what `DdlScope` and `Db::run_server_ddl` are for.
+the ordinary in-database path — which is what `DdlRunner::Server` and `Db::run_server_ddl` are for.
+**`DdlRunner` is the plan's answer to which of `Db`'s three runners it takes**, defined beside
+`is_server_level` and read through `ChangeSet::runner` (and `compare::SchemaPlan::runner`):
+`DdlRunner::of` answers `Server` if any change is server-level, else `Whole` if the plan
+`runs_whole`, else `Piecewise` — server-level winning over both, since such a plan runs outside
+a transaction whatever the engine's other plans do (`runner_tests`). It lived in the UI as
+`DdlScope` beside a separate `whole` flag until the headless `schemaic apply` (`docs/roadmap.md`)
+needed the same answer without a GUI; moved here, the rule that the runner is read off the change
+set and never chosen by the caller is one function, and `Db::run_planned` is the one dispatch on
+it.
 `DROP SCHEMA` is never `CASCADE`, the same call `DropObject` makes: cascading drops every
 table in the namespace, so the server is left to refuse and name what is still in there.
 **SQL Server takes the namespace pair through the same two functions**, at the same two ends of

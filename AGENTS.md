@@ -190,8 +190,9 @@ substitute for the statement, and none of these is a style preference.
   creates or drops a **database** (`ddl::is_server_level`), on a connection attached to no
   particular database (`master` on SQL Server) — a `CREATE`/`DROP SCHEMA` runs inside its database
   on the ordinary path; and `Db::run_ddl_piecewise` for the plan SQL Server refuses inside a
-  transaction (`ChangeSet::runs_whole`). Which runner a plan takes is read off the change set by
-  `ddl_preview::preview_of`, never chosen by the caller.
+  transaction (`ChangeSet::runs_whole`). Which runner a plan takes is read off the change set
+  (`ddl::DdlRunner`, from `ChangeSet::runner` or `SchemaPlan::runner`) and dispatched by
+  `Db::run_planned`, never chosen by the caller.
 - **Write-back is transactional with a 1-row safety net**, and the report never claims more than
   the engine delivered (`GridWrite::plan`, `one_row_verdict`, `Rollback::note`).
 - **A destructive modal action guards its own launch**, in the same step that launches it
