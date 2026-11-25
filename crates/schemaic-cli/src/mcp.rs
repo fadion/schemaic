@@ -193,7 +193,7 @@ const LIST_CONNECTIONS: &str = "list_connections";
 /// **One connection is the listing it always was.** Several add a `connection`
 /// argument to every tool and a `list_connections` tool, and offer a tool when
 /// **any** connection's levels offer it — each call is still judged by its own
-/// connection's levels ([`refusal_for`]), so a tool listed for one connection
+/// connection's levels ([`refusal_on`]), so a tool listed for one connection
 /// is refused for another that withholds it, in that connection's words. The
 /// descriptions name the first connection's engine; `list_connections` names
 /// each one's.
@@ -429,7 +429,7 @@ pub struct Endpoint {
     /// May the assistant read **rows** on its own — the connection's
     /// [`AiData::may_query`](schemaic_core::connection::AiData::may_query).
     /// With it off the server neither advertises nor answers `run_query`
-    /// ([`tools_list`], [`refusal_for`]). `describe_table` is a schema tool the
+    /// ([`tools_list`], [`refusal_on`]). `describe_table` is a schema tool the
     /// assistant keeps either way, but its sample-rows section reads real
     /// data — so that section is dropped rather than the whole tool.
     pub samples: bool,
@@ -887,7 +887,7 @@ impl McpTool {
     /// assistant fetch rows for itself?
     ///
     /// One predicate, consulted twice — [`tools_list`] leaves the tool out and
-    /// [`refusal_for`] turns a call to it away — so a tool can never be
+    /// [`refusal_on`] turns a call to it away — so a tool can never be
     /// advertised by one rule and denied by another.
     pub fn reads_row_data(self) -> bool {
         match self {
@@ -1116,7 +1116,7 @@ impl Needs {
     }
 }
 
-/// [`refusal_for`] for anything with [`Needs`].
+/// `refusal_for` (the tests' entry) for anything with [`Needs`].
 fn refusal_by(needs: Needs, reads_data: bool, schema: bool, host: Host) -> Option<&'static str> {
     if !reads_data && needs.rows {
         return Some(match host {
@@ -1130,7 +1130,7 @@ fn refusal_by(needs: Needs, reads_data: bool, schema: bool, host: Host) -> Optio
     (!schema && needs.schema).then_some(NO_SCHEMA_ACCESS)
 }
 
-/// [`refusal_for`] on endpoint `e` — what every call site asks, so which
+/// `refusal_for` on endpoint `e` — what every call site asks, so which
 /// field is passed as which argument is decided once. A level set by
 /// `--ai-data` ([`Endpoint::level_from_flag`]) changes the data refusal's
 /// advice to [`NO_DATA_ACCESS_URL`], and nothing else.
