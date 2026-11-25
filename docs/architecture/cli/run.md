@@ -97,7 +97,10 @@ there. Its password is the pipe's, else the `SCHEMAIC_PASSWORD` environment vari
 (`schemaic_core::PASSWORD_ENV` — an environment variable is not argv, and a CI secret store hands one over that
 way; in core rather than here because the app clears it from every AI agent it spawns,
 `ai::inherited_env_to_clear`), else empty; a saved connection ignores that variable and is hydrated through
-`hydrate_for_cli` as before. Nothing about a URL connection is saved. The no-database hint goes
+`hydrate_for_cli` as before. Its notices are said once per connection per run
+(`unsaid_notices`, over the process-wide `SAID_NOTICES`), since `connect` runs once per look-up and
+`apply` looks its target up three times; another connection's notice is still its own
+(`a_connections_notice_is_said_once_per_run`). Nothing about a URL connection is saved. The no-database hint goes
 through `no_database_hint_for(&ConnArgs, how)`, which for a URL says to pass `-d` or end the URL
 with `/<database>` — `schemaic databases -c <name>`, the saved form's advice, names nothing a URL
 user has. Smoke-tested by the change's author against an empty profile: a `sqlite:` URL query, a

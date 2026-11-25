@@ -167,6 +167,36 @@ fn warn(message: &str) {
     eprintln!("schemaic: {message}");
 }
 
+/// The connection notices this run has already said, by connection id — see
+/// [`unsaid_notices`].
+static SAID_NOTICES: std::sync::Mutex<std::collections::BTreeSet<(u64, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Of `notices` about connection `id`, those this run has not said yet —
+/// recording them in `said` as said.
+///
+/// **A notice is about the connection, not about one look-up of it.**
+/// `connect` hydrates the connection each time it is called, and `apply`
+/// calls it for each side of the comparison and again to run the plan, so
+/// "still stored as plaintext" was said three times over one command. Keyed
+/// on the id as well as the words, since two connections' notices read alike
+/// and are each news.
+fn unsaid_notices(
+    said: &std::sync::Mutex<std::collections::BTreeSet<(u64, String)>>,
+    id: u64,
+    notices: Vec<String>,
+) -> Vec<String> {
+    // A poisoned set only means a panic elsewhere; saying a notice twice is
+    // the worst that follows from reading it anyway.
+    let mut said = said
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    notices
+        .into_iter()
+        .filter(|n| said.insert((id, n.clone())))
+        .collect()
+}
+
 /// What to do about the [`warn`] just before it, on a line of its own so the
 /// error above stays the driver's words alone.
 fn hint(message: &str) {
@@ -2270,7 +2300,8 @@ async fn connect(
         } else {
             &[]
         };
-        for notice in schemaic_conn::secrets::hydrate_for_cli(&mut conn, supplied) {
+        let notices = schemaic_conn::secrets::hydrate_for_cli(&mut conn, supplied);
+        for notice in unsaid_notices(&SAID_NOTICES, conn.id, notices) {
             warn(&notice);
         }
         if let Some(password) = piped {
@@ -4237,6 +4268,24 @@ mod tests {
     use super::*;
     use crate::args::Cli;
     use schemaic_core::intel::SqlDialect;
+
+    /// **A notice about a connection is said once per run**, however many
+    /// times the run looks the connection up. `apply` looks its target up
+    /// for each side of the comparison and again to run the plan, and said
+    /// "still stored as plaintext" three times. Another connection's notice
+    /// is its own, and still said.
+    #[test]
+    fn a_connections_notice_is_said_once_per_run() {
+        let said = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let plaintext = || vec!["stored as plaintext".to_string()];
+        assert_eq!(unsaid_notices(&said, 7, plaintext()), plaintext());
+        assert!(unsaid_notices(&said, 7, plaintext()).is_empty());
+        assert!(unsaid_notices(&said, 7, plaintext()).is_empty());
+        assert_eq!(unsaid_notices(&said, 8, plaintext()), plaintext());
+        // A different notice about the same connection is news.
+        let locked = vec!["the keyring is locked".to_string()];
+        assert_eq!(unsaid_notices(&said, 7, locked.clone()), locked);
+    }
 
     /// **Under the AI panel's agent, the command line reaches no connection**
     /// (security review S2). A harness that keeps a shell could run `schemaic
