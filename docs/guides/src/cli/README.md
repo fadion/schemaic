@@ -162,6 +162,7 @@ to stderr, so stdout is always safe to pipe or parse. `--format` picks the shape
 | 5    | A write timed out after it was sent and may have been applied. Check before retrying   |
 | 6    | `query --fail-on-cap` only: `--limit` cut the rows short (they were still printed)     |
 | 7    | `import` only: the file has problems, listed on stderr — or can't be read as its format, or is empty. Nothing was written |
+| 8    | `apply --expect` only: the plan is no longer the reviewed script in the file. Nothing ran |
 
 ## In this section
 

@@ -57,7 +57,8 @@ const AFTER_HELP: &str = concat!(
     "  4  The server or the connection failed; retrying may work\n",
     "  5  A write timed out after it was sent and may have been applied; check before retrying\n",
     "  6  query --fail-on-cap: --limit cut the rows short (they were still printed)\n",
-    "  7  import: the file has problems (listed on stderr); nothing was written",
+    "  7  import: the file has problems (listed on stderr); nothing was written\n",
+    "  8  apply --expect: the plan is no longer the reviewed one in the file; nothing was run",
 );
 
 #[derive(Parser, Debug, PartialEq, Eq)]
@@ -499,6 +500,12 @@ pub enum Command {
         /// Run the plan. Without it the plan is printed and nothing runs.
         #[arg(long)]
         yes: bool,
+        /// The script `schemaic compare` printed for review: refuse (exit 8)
+        /// unless the plan made now is that script. The encoding a shell wrote
+        /// it in, CRLF and trailing newlines are ignored; nothing else is.
+        /// --yes and --allow-destructive are still needed.
+        #[arg(long, value_name = "FILE")]
+        expect: Option<std::path::PathBuf>,
         /// Seconds before running the plan is stopped — an hour by default.
         /// Reading the two databases has compare's two minutes.
         #[arg(long, default_value_t = EXPORT_TIMEOUT_SECS, value_parser = at_least_one_second())]
@@ -2230,6 +2237,8 @@ mod tests {
             "old",
             "--allow-destructive",
             "sales.logs",
+            "--expect",
+            "plan.sql",
             "--yes",
         ])
         .unwrap();
@@ -2241,6 +2250,7 @@ mod tests {
             tables,
             allow_destructive,
             yes,
+            expect,
             timeout,
         } = cli.command
         else {
@@ -2253,11 +2263,13 @@ mod tests {
         assert_eq!(tables, ["orders"]);
         assert_eq!(allow_destructive, ["old", "sales.logs"]);
         assert!(yes);
+        assert_eq!(expect.as_deref(), Some(std::path::Path::new("plan.sql")));
         assert_eq!(timeout, EXPORT_TIMEOUT_SECS);
 
         let Command::Apply {
             allow_destructive,
             yes,
+            expect,
             ..
         } = parse(&["schemaic", "apply", "-c", "1", "--source-connection", "2"])
             .unwrap()
@@ -2265,7 +2277,7 @@ mod tests {
         else {
             panic!("expected an apply");
         };
-        assert!(allow_destructive.is_empty() && !yes);
+        assert!(allow_destructive.is_empty() && !yes && expect.is_none());
         let err = parse(&["schemaic", "apply", "-c", "1", "--password-stdin"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
         assert!(wants_cli(&argv(&["schemaic", "apply"])));

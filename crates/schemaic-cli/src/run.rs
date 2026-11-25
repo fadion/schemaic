@@ -82,6 +82,11 @@ pub enum Exit {
     /// empty; nothing was written. Not 3: no guard refused, and the fix is
     /// in the file — not 2, since the command line was right.
     Rejected = 7,
+    /// `apply --expect`: the plan made now is not the reviewed one in the
+    /// file, so nothing was run. Not 3: no guard refused — the databases
+    /// moved since the review, which is what a caller branches on 8 for. The
+    /// way on is a new review: compare again and pass the new script.
+    Differs = 8,
 }
 
 /// The exit for a read that returned rows: [`Exit::Capped`] if the cap bit and
@@ -695,6 +700,7 @@ async fn dispatch(command: Command) -> Exit {
             tables,
             allow_destructive,
             yes,
+            expect,
             timeout,
         } => {
             let sides = CompareSides {
@@ -707,6 +713,7 @@ async fn dispatch(command: Command) -> Exit {
                 tables: &tables,
                 allow: &allow_destructive,
                 yes,
+                expect: expect.as_deref(),
                 timeout: Duration::from_secs(timeout),
             };
             run_apply(&file.connections, sides, args).await
@@ -924,7 +931,44 @@ struct ApplyArgs<'a> {
     tables: &'a [String],
     allow: &'a [String],
     yes: bool,
+    /// `--expect`: the script reviewed, which the plan must still be.
+    expect: Option<&'a std::path::Path>,
     timeout: Duration,
+}
+
+/// `--expect`'s file, read and decoded before anything is dialled — a file
+/// that is missing or is not text is the command line's mistake, said before
+/// either database is read. `None` when no `--expect` was given.
+fn read_expected(path: Option<&std::path::Path>) -> Result<Option<(String, String)>, Exit> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let name = path.display().to_string();
+    let bytes = std::fs::read(path).map_err(|e| {
+        warn(&format!("could not read --expect's {name}: {e}"));
+        Exit::Usage
+    })?;
+    match crate::apply::reviewed_text(&bytes) {
+        Ok(text) => Ok(Some((name, text))),
+        Err(why) => {
+            warn(&format!(
+                "--expect's {name} is not a script compare printed: {why}"
+            ));
+            Err(Exit::Usage)
+        }
+    }
+}
+
+/// [`Exit::Differs`] with the line that says where, if `--expect` was given
+/// and the plan made now is not its script.
+fn expect_refusal(
+    expected: &Option<(String, String)>,
+    plan: &schemaic_core::compare::SchemaPlan,
+) -> Option<Exit> {
+    let (name, reviewed) = expected.as_ref()?;
+    let d = crate::apply::first_difference(reviewed, &crate::apply::printed_text(plan))?;
+    warn(&d.message(name));
+    Some(Exit::Differs)
 }
 
 /// `schemaic apply`: [`read_both`], the plan printed exactly as `compare`
@@ -936,6 +980,10 @@ struct ApplyArgs<'a> {
 /// compare's two minutes; the run takes `--timeout`.
 async fn run_apply(conns: &[Connection], sides: CompareSides<'_>, args: ApplyArgs<'_>) -> Exit {
     use crate::apply::{ApplyRequest, Consent, NotApplied};
+    let expected = match read_expected(args.expect) {
+        Ok(e) => e,
+        Err(exit) => return exit,
+    };
     let read_timeout = Duration::from_secs(crate::args::COMPARE_TIMEOUT_SECS);
     let refuse_read_only = |c: &Connection| {
         c.read_only.then(|| {
@@ -977,7 +1025,9 @@ async fn run_apply(conns: &[Connection], sides: CompareSides<'_>, args: ApplyArg
         for note in crate::compare::disclosures(&cmp, &plan, &left_out) {
             warn(&note);
         }
-        return Exit::Ok;
+        // A reviewed script against nothing to do: someone applied it, or
+        // the databases converged — either way not the reviewed state.
+        return expect_refusal(&expected, &plan).unwrap_or(Exit::Ok);
     }
     // **The plan first, always** — the same text `compare` prints, so what a
     // person reviewed there is byte for byte what is shown here.
@@ -996,6 +1046,12 @@ async fn run_apply(conns: &[Connection], sides: CompareSides<'_>, args: ApplyArg
     ));
     for note in crate::compare::disclosures(&cmp, &plan, &left_out) {
         warn(&note);
+    }
+    // **Before the guard**: a plan that is not the reviewed one is refused
+    // whatever else the command line says, and 8 tells a CI job the
+    // databases moved rather than that a flag was missing.
+    if let Some(exit) = expect_refusal(&expected, &plan) {
+        return exit;
     }
     let consent = Consent {
         allow: args.allow,
@@ -4478,7 +4534,7 @@ mod tests {
 
     /// Every outcome, spelled so that a new variant fails to compile here
     /// until it is added to the list — and so to the help's check below.
-    fn every_exit() -> [Exit; 7] {
+    fn every_exit() -> [Exit; 8] {
         fn _exhaustive(e: Exit) {
             match e {
                 Exit::Ok
@@ -4487,7 +4543,8 @@ mod tests {
                 | Exit::Failed
                 | Exit::Unknown
                 | Exit::Capped
-                | Exit::Rejected => {}
+                | Exit::Rejected
+                | Exit::Differs => {}
             }
         }
         [
@@ -4498,6 +4555,7 @@ mod tests {
             Exit::Unknown,
             Exit::Capped,
             Exit::Rejected,
+            Exit::Differs,
         ]
     }
 
@@ -4558,6 +4616,7 @@ mod tests {
         assert_eq!(Exit::Unknown as u8, 5);
         assert_eq!(Exit::Capped as u8, 6);
         assert_eq!(Exit::Rejected as u8, 7);
+        assert_eq!(Exit::Differs as u8, 8);
     }
 
     fn plan(rows: usize, truncated: bool) -> schemaic_core::plan::QueryPlan {

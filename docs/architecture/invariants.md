@@ -1401,7 +1401,10 @@ Re-introducing the anti-patterns these guard against is a regression:
   done on the terminal before anything runs: the plan goes to stdout byte for byte as `compare`
   prints it, the `destructive:` lines and the rest to stderr, and nothing runs without `--yes`
   (which stands where Apply stands) **and** every object a destructive step touches named with
-  `--allow-destructive`, so no flag consents to a drop nobody named. A plan with withheld steps
+  `--allow-destructive`, so no flag consents to a drop nobody named. `--expect FILE` adds a check
+  in front of that guard, never one in place of it: a plan that is no longer the reviewed script
+  is refused (exit 8), and one that still is needs `--yes` and the allowances all the same — a
+  reviewed plan is not consent. A plan with withheld steps
   is refused there as Apply refuses it, and so is one no order runs through. The guard is
   `cli::apply::ApplyRequest::approved`, a minted request on `exec`'s rule (`cli/apply.rs`,
   `cli/run.md`'s `run_apply`). **A missing-index suggestion

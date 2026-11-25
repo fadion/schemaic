@@ -150,6 +150,29 @@ Some plans are refused outright, with exit code 3, and no flag changes it:
   that a new one needs. Reorder `compare`'s script by hand and run it with
   [`exec --script`](#running-a-script).
 
+### Applying only what was reviewed
+
+To review a plan now and apply it later — in a pull request, say — save `compare`'s script and
+hand it to `apply` with `--expect`:
+
+```sh
+schemaic compare -c staging -d shop --source-connection prod --source-database shop > plan.sql
+schemaic apply -c staging -d shop --source-connection prod --source-database shop --expect plan.sql --allow-destructive old_table --yes
+```
+
+`apply` still plans afresh, but runs nothing unless that plan is the script in `plan.sql`. If it
+isn't, the command exits 8 and says the first line where they differ and what each side has
+there. What runs is exactly what was reviewed, or nothing.
+
+- *The file has to match character for character*, except for what a shell adds when it writes
+  it: the encoding (UTF-8 or UTF-16, with or without a byte-order mark), CRLF line endings and
+  trailing newlines. So PowerShell's `>` works.
+- *A reviewed plan isn't consent.* `--yes` and each `--allow-destructive` are still needed.
+- *An empty file expects no differences.* If the databases agree, it exits 0. A file with a plan
+  in it when there's nothing left to do — someone applied it already — exits 8.
+- *A file that's missing or isn't text* is a usage error (exit 2), before either database is
+  read.
+
 Like `compare`, it needs saved connections: it takes no `--url` and no `--password-stdin`.
 Reading the two databases has `compare`'s two minutes; `--timeout` bounds the run itself, an hour
 by default.
@@ -159,6 +182,7 @@ by default.
 | 0    | The plan was applied, or there was nothing to apply                                    |
 | 4    | A statement failed, or `--timeout` stopped the run before anything was applied. Where earlier statements can't be rolled back — MySQL and MariaDB commit DDL statement by statement — stderr says how many are already applied |
 | 5    | `--timeout` stopped the run, and part of the plan may have been applied                |
+| 8    | `--expect` only: the plan is no longer the script in the file. Nothing ran             |
 
 Every failure ends by saying that running `apply` again is safe: it compares afresh and plans
 only what is still missing. Fix the cause and run the same command again. The run is one line in

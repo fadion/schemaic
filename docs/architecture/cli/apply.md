@@ -62,3 +62,36 @@ plan may have been applied"). **Every failure ends with the line that running `a
 compares afresh and plans only what is still missing** — the property a plan file read back
 would not have (`each_ending_has_its_exit_and_says_how_much_is_in_effect`,
 `every_failure_says_running_again_is_safe`).
+**`--expect FILE` holds the run to a script reviewed earlier.** `apply` plans afresh from both
+databases, so without it what runs is whatever the plan is by the time the command does; with
+it, a plan that is not the file's script is refused, exit 8 (`Exit::Differs`, `cli/run.md`).
+`reviewed_text(bytes)` decodes the file by its byte-order mark — UTF-8 with or without one,
+UTF-16 LE or BE with one — and `printed_text(plan)` is what `apply` prints, `plan.export_script()`,
+or the empty string for an empty plan, which is what `compare` printed for two databases that
+agreed; both go through `normalised`, which turns CRLF into LF, trims the trailing newlines, and
+does nothing else. **It is not byte for byte, though that is what the roadmap decided**: a byte
+check would refuse every plan reviewed on Windows, since PowerShell 5.1's `>` writes UTF-16 with a
+BOM and CRLF (UTF-8 with a BOM in some configurations) and PowerShell 7 adds a final newline.
+Encoding, line endings and trailing newlines are the transport's; every character of the script,
+indentation included, still has to match (`a_reviewed_script_reads_the_same_whatever_the_shell_wrote`,
+`a_changed_line_is_named_by_its_number`). A file that does not decode is refused as the wrong
+file rather than compared (`a_file_that_is_not_text_is_refused`). Verified live on MariaDB 10.11
+(per the change's author): a plan saved with PowerShell 5.1's `>` (UTF-8 with a BOM there) and
+one saved with `Out-File -Encoding Unicode` (UTF-16 LE) both matched.
+`first_difference(reviewed, now)` compares line by line and answers a `Divergence { line,
+reviewed, now }` — the 1-based line and each side's text on it, `None` for a side that has ended
+(`a_plan_that_grew_or_shrank_differs_where_one_ends`). **An empty reviewed file matches only an
+empty plan**: a plan against it means the databases moved apart, and an empty plan against a
+reviewed script means it was applied already or the two converged — neither is the state that was
+reviewed (`an_empty_review_matches_only_nothing_to_do`). `Divergence::message(file)` names the
+file, the line and both lines ("nothing" for a side that has ended), says nothing was run, and
+says to compare again and review the new plan
+(`the_mismatch_message_says_where_and_that_nothing_ran`). **A reviewed plan is not consent**: the
+check stands in front of `ApplyRequest::approved`, never in place of it, so a match still needs
+`--yes` and every `--allow-destructive`, and a mismatch is 8 whatever those say. One consequence
+for the failure endings above: after a run that left statements in effect, the plan made again
+is the remainder, so the same `--expect` refuses it — running again is still safe, but under
+`--expect` it needs a fresh review. **Not covered, deliberately**: versioned migrations — a
+directory of numbered files and a table of those applied, as Flyway keeps — and a `.sql` file or a
+snapshot as the *source* side, which would need a parser or a scratch database to read into a
+schema; the source is always a live database, read afresh.

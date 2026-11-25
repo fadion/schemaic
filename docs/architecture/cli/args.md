@@ -88,11 +88,16 @@ name. To them it adds the two answers the guard needs, both defaulting to *no*:
 `--allow-destructive OBJECT`, repeatable, one object a destructive step touches named as the
 plan's `destructive:` lines name it, and `--yes` (`cli/apply.rs` has what each answers and what
 neither does). It was planned as `--allow-drop` and renamed, a plan's risks including rebuilds
-and narrowings as well as drops. Its `--timeout` bounds the *run* and defaults to `export`'s
+and narrowings as well as drops. `--expect FILE` (`Option<PathBuf>`, off by default) names the
+script `compare` printed for review, which the plan made now must still be — exit 8 if not; its
+help says the shell's encoding, CRLF and trailing newlines are ignored and nothing else is, and
+that `--yes` and `--allow-destructive` are still needed (`cli/apply.rs` has why). Its `--timeout` bounds the *run* and defaults to `export`'s
 `EXPORT_TIMEOUT_SECS`, an hour; the read keeps compare's `COMPARE_TIMEOUT_SECS` and no flag moves
 it (`run.rs`). `AFTER_HELP`'s exit 3 line names "a destructive step apply was not told to allow"
-among the guard's refusals (`apply_takes_compares_arguments_and_defaults_to_running_nothing`,
-which also holds `--password-stdin` to a parse error and `apply` to `wants_cli`).
+among the guard's refusals, and its exit 8 line is `apply --expect`'s
+(`apply_takes_compares_arguments_and_defaults_to_running_nothing`, which also parses `--expect`,
+holds it to `None` when absent, holds `--password-stdin` to a parse error and `apply` to
+`wants_cli`).
 **`import` takes a file, a table and the reading flags, and no statement**: the positional `FILE`,
 `-t`/`--table` required (one, unlike `dump`'s), a whole `Target`, and the flags `cli/import.rs`
 turns into a `Reading` — `--format` (a bare `Option<String>`, as `export`'s, `None` meaning the
@@ -117,7 +122,7 @@ editing it: an exit line is one whose first word is a number (the `\` continuati
 its tail on the same line; 2's two further lines — a statistics source that is off, or something
 the engine does not have (sessions, accounts, status counters) or a server read it cannot make —
 are real lines of their own and pass only because they open with `Or` and `(` — a number there
-would read as an eighth code), and a format line is one indented by two spaces, so the
+would read as a ninth code), and a format line is one indented by two spaces, so the
 `--no-header` and stdout/stderr lines under the formats sit at column 0 on purpose. **It is a
 `concat!` of `\n`-terminated literals, one per line**, not one literal with its breaks typed in:
 the columns are aligned with space runs, and a space run after a real line break is what

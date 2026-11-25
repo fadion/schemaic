@@ -2,18 +2,20 @@
 
 `cli/run.rs` — dispatch, and the module that owns the output contract. **stdout is data; stderr
 is everything else** — no banners, no warnings, no progress — which is what makes `--format=json`
-safe to parse and `--format=csv` safe to redirect. The other half is `Exit`, and it has **seven**
+safe to parse and `--format=csv` safe to redirect. The other half is `Exit`, and it has **eight**
 outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` or `sample` table that is not there, `grants`' account that is not there, `kill`'s session that is not there, a performance read the server cannot answer, and `vars --status`, `users`, `grants`, `sessions`, `kill` or `kill --query` on an engine without the list or the kill — below), 3 a guard
 refusal, 4 a server or connection failure, 5 a **write** whose deadline passed after it was
 sent, 6 a read `--limit` cut short, under `query --fail-on-cap` only, 7 an `import` whose file
-the check refused, nothing written (`Exit::Rejected`). A new outcome gets a new
+the check refused, nothing written (`Exit::Rejected`), 8 an `apply --expect` whose plan made now
+is not the reviewed one, nothing run (`Exit::Differs`). A new outcome gets a new
 number, never an old one's — 7 is not 3, because no guard refused and the fix is in the file,
-and not 2, because the command line was right. A caller that can only tell success from failure
+and not 2, because the command line was right; 8 is not 3 either, because no guard refused —
+the databases moved. A caller that can only tell success from failure
 retries the refusal that will never succeed and gives up on the timeout that would have;
 `the_exit_codes_are_the_documented_ones` pins the numbers, because scripts depend on them.
 **The top-level `--help` lists them** (`args.rs`'s `AFTER_HELP`), and
-`the_help_lists_every_exit_code_and_no_other` holds the list to `every_exit()` — all seven
-variants, beside a nested `_exhaustive` `match` so an eighth fails to compile until it is added
+`the_help_lists_every_exit_code_and_no_other` holds the list to `every_exit()` — all eight
+variants, beside a nested `_exhaustive` `match` so a ninth fails to compile until it is added
 there, and so to the help. `the_help_lists_every_format` does the same for the formats against
 `Format::NAMES`, and checks `query --help` names each. Both were seen red before the section
 existed.
@@ -499,17 +501,26 @@ connection: a table created, one altered, one dropped and a view re-addressed in
 by `as_read_from`; and the three refusals — no database, the same database, two engines — each
 exiting 2. `run_compare` itself has no unit test.
 **`apply` is `run_apply`: `compare`'s reading, `compare`'s printing, then the guard and the
-run.** It reads through `read_both` at compare's `COMPARE_TIMEOUT_SECS`, 120 s, whatever its own
+run.** First `read_expected` reads and decodes `--expect`'s file, before anything is dialled: a
+missing one, or one that is not text, is a `warn` and exit 2 with nothing sent, being the command
+line's mistake. It reads through `read_both` at compare's `COMPARE_TIMEOUT_SECS`, 120 s, whatever its own
 `--timeout` says, with a `refuse` hook that turns a read-only target into
 `NotApplied::ReadOnly`'s line and exit 3 after `select_conn` and before anything is dialled —
 the guard asks it again, and this is what keeps the refusal from costing two catalogue reads.
 `cli::compare::select` chooses the plan, the same call `report` makes, so `-t` covers the same
 objects in both commands. **An empty plan is exit 0**, said as `compare` says it — "no
 differences" when nothing in scope is left out, "nothing to apply … only in what is left out
-below" when something is — with the disclosures under it. **Otherwise the plan goes to stdout
+below" when something is — with the disclosures under it — **unless `--expect` names a non-empty
+script**, which is exit 8 after those lines: the plan was applied already, or the databases
+converged, and neither is what was reviewed. **Otherwise the plan goes to stdout
 first, always**: `plan.export_script()`, byte for byte what `compare` prints, so what a person
 reviewed there is what is shown here; then on stderr the headline ("the plan makes X match Y: N
-objects") and `compare::disclosures`. Only then `apply::ApplyRequest::approved`, whose refusal is
+objects") and `compare::disclosures`. Then `expect_refusal`, where `--expect` was given: a plan
+whose `apply::printed_text` is not the file's is a `warn` with `Divergence::message` and
+`Exit::Differs`, **before the guard**, so a moved database answers 8 whatever `--yes` and
+`--allow-destructive` say and a CI job is told the databases moved rather than that a flag was
+missing — and a read-only target, refused in `read_both`, is still 3. Only then
+`apply::ApplyRequest::approved`, whose refusal is
 a `warn` and exit 3, or exit 2 for `UnknownAllowance` — so an `apply` without `--yes` is a dry
 run that prints the plan and exits 3. The run connects afresh through `request.connection()`
 under `query::DEFAULT_TIMEOUT`, and `Db::run_planned` takes the request's runner, database and
@@ -524,7 +535,11 @@ the refresh of other databases' `SELECT *` views the app's Apply runs after its 
 `query::DEFAULT_TIMEOUT` because this crate's deadline gate requires every `db.` call in
 `run.rs` to be; `refresh_elsewhere` takes no token, so the deadline abandons the batch rather
 than cancelling it, and the plan stands either way. `run_apply` has no unit test; its decisions
-are `cli/apply.rs`'s.
+are `cli/apply.rs`'s. `--expect` was verified live on MariaDB 10.11 (per the change's author):
+after a column was added to the source, a run with `--yes` and the allowances exited 8 naming
+line 3 and left the target untouched; a fresh review applied, exit 0, and the same review run
+again exited 8, the plan being empty by then; an empty review against nothing to do exited 0;
+a missing file exited 2.
 **After a failure for want of a database, a `hint:` line on stderr names the way out** — `-d
 <database>`, a default picked in Schemaic, and `schemaic databases -c <conn>` with the user's own
 `-c` echoed back, quoted if it has whitespace (`shell_word`, which `mcp_notice` shares).

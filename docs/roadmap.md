@@ -14,31 +14,10 @@ candidates with no decision taken yet. An item moves up only with the user's say
 
 ## Next release: MCP and `schemaic apply`
 
-The MCP half has landed: the server's resources and prompts are described in the architecture
-files (`architecture/cli/`). So has `schemaic apply` itself (`architecture/cli/`); what is left
-of it is `--expect`, below. Nothing further is decided; an item moves up from the list after it
-only with the user's say-so.
-
-### `schemaic apply --expect`
-
-`apply` compares afresh every time it runs, so it has no route for "review now, apply later"
-beyond reading its own printed plan. `--expect` is that route.
-
-**Decided:**
-
-- **A plan file is a check, not an input.** `--expect <file>` takes the script `compare`
-  printed, and `apply` refuses if the fresh plan's script (`SchemaPlan::export_script`, the text
-  both commands print) differs from it by a byte. So what runs is exactly what was reviewed, or
-  nothing does. No snapshot format to design or version, and no stale plan can run.
-- **A mismatch gets an exit code of its own**, so CI can tell "the databases moved since review"
-  from a guard's refusal (3) and a failed run (4). Exit codes are append-only: it takes the next
-  free number.
-- **It adds a check and removes none.** `--yes` and `--allow-destructive` are still required;
-  a reviewed plan is not consent.
-
-**Non-goals:** versioned migrations (a directory of numbered files and an applied-migrations
-table, as Flyway has); a `.sql` file or a snapshot as the source side, which needs a parser or a
-scratch database to introspect and is an item of its own if it is ever wanted.
+Everything decided for it has landed: the MCP server's resources and prompts, and
+`schemaic apply` with `--expect`, are described in the architecture files
+(`architecture/cli/`). Nothing further is decided; an item moves up from the list below only
+with the user's say-so.
 
 ## Under consideration
 

@@ -296,6 +296,133 @@ pub fn outcome(
     }
 }
 
+// ── --expect ────────────────────────────────────────────────────────────────
+
+/// The script `--expect` names, as text to compare with what `apply` prints.
+///
+/// **What the shell did to the file is undone; nothing else is.** PowerShell
+/// 5.1's `>` writes UTF-16 with a byte-order mark and CRLF, 7 writes UTF-8 and
+/// adds a final newline, and an editor may add a BOM — so a byte comparison
+/// would refuse every plan reviewed on Windows. The encoding (read off the
+/// BOM), CRLF and the trailing newlines are transport; every character of the
+/// script itself still has to match. Bytes that are not UTF-8 or UTF-16
+/// text are the wrong file, and are refused; an empty file is not refused —
+/// it is what `compare` printed for two databases that agree.
+pub fn reviewed_text(bytes: &[u8]) -> Result<String, String> {
+    let text = match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => utf8(rest)?,
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes)?,
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes)?,
+        _ => utf8(bytes)?,
+    };
+    // No SQL script holds a NUL, and UTF-16 written without a byte-order
+    // mark decodes as UTF-8 with one after every ASCII character — the wrong
+    // file, not a script that differs.
+    if text.contains('\0') {
+        return Err(
+            "it holds NUL characters — UTF-16 with no byte-order mark, or not a \
+                    script at all"
+                .to_string(),
+        );
+    }
+    Ok(normalised(&text))
+}
+
+fn utf8(bytes: &[u8]) -> Result<String, String> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| "it is not UTF-8 or UTF-16 text".to_string())
+}
+
+fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Result<String, String> {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err("it ends half-way through a UTF-16 character".to_string());
+    }
+    let units: Vec<u16> = pairs.iter().map(|&pair| unit(pair)).collect();
+    String::from_utf16(&units).map_err(|_| "it is not valid UTF-16 text".to_string())
+}
+
+/// CRLF to LF, and the trailing newlines off — the two things a shell adds.
+fn normalised(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .trim_end_matches('\n')
+        .to_string()
+}
+
+/// What `apply` printed for `plan`, normalised as [`reviewed_text`]
+/// normalises the file — the empty string for a plan with nothing in it,
+/// which is what `compare` printed for two databases that agreed.
+pub fn printed_text(plan: &SchemaPlan) -> String {
+    if plan.is_empty() {
+        String::new()
+    } else {
+        normalised(&plan.export_script())
+    }
+}
+
+/// Where a reviewed script and the plan made now first part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    /// 1-based.
+    pub line: usize,
+    /// That line of the reviewed script; `None` where it had ended.
+    pub reviewed: Option<String>,
+    /// That line of the plan now; `None` where it has ended.
+    pub now: Option<String>,
+}
+
+impl Divergence {
+    /// The refusal, naming the file and the line.
+    pub fn message(&self, file: &str) -> String {
+        let side = |l: &Option<String>| match l {
+            Some(l) => format!("`{l}`"),
+            None => "nothing".to_string(),
+        };
+        format!(
+            "refused: the plan is no longer the one in {file}, so nothing was run. At line {}, \
+             the file has {} and the plan now has {}. The databases have changed since it was \
+             reviewed: compare them again and review the new plan",
+            self.line,
+            side(&self.reviewed),
+            side(&self.now)
+        )
+    }
+}
+
+/// The first line on which `reviewed` and `now` differ, or `None` if they
+/// are the same script. Both are [`reviewed_text`]/[`printed_text`] output.
+pub fn first_difference(reviewed: &str, now: &str) -> Option<Divergence> {
+    if reviewed == now {
+        return None;
+    }
+    // `"".lines()` is empty, which is the right reading: an empty script has
+    // no first line, so anything against it differs at line 1.
+    let (mut r, mut n) = (reviewed.lines(), now.lines());
+    let mut line = 0;
+    loop {
+        line += 1;
+        match (r.next(), n.next()) {
+            (Some(a), Some(b)) if a == b => continue,
+            (None, None) => {
+                // Same lines, different text: only a trailing difference
+                // `lines` hides, which normalisation has already removed.
+                // Said at the last line rather than claimed equal.
+                return Some(Divergence {
+                    line: line - 1,
+                    reviewed: reviewed.lines().last().map(str::to_string),
+                    now: now.lines().last().map(str::to_string),
+                });
+            }
+            (a, b) => {
+                return Some(Divergence {
+                    line,
+                    reviewed: a.map(str::to_string),
+                    now: b.map(str::to_string),
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,6 +713,139 @@ mod tests {
                 "{lines:?}"
             );
         }
+    }
+
+    fn utf16(text: &str, little: bool) -> Vec<u8> {
+        let mut out = if little {
+            vec![0xFF, 0xFE]
+        } else {
+            vec![0xFE, 0xFF]
+        };
+        for unit in text.encode_utf16() {
+            let b = if little {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            };
+            out.extend(b);
+        }
+        out
+    }
+
+    /// **What the shell did to the file is not a difference.** PowerShell 5.1's
+    /// `>` writes UTF-16 with a byte-order mark and CRLF; 7 writes UTF-8 and
+    /// adds a final newline; an editor may add a BOM. Each of those is the
+    /// same reviewed script.
+    #[test]
+    fn a_reviewed_script_reads_the_same_whatever_the_shell_wrote() {
+        let script = "CREATE TABLE \"fresh\" (\n  \"id\" INTEGER\n);\n\nDROP TABLE \"old\";\n";
+        let want = "CREATE TABLE \"fresh\" (\n  \"id\" INTEGER\n);\n\nDROP TABLE \"old\";";
+        let crlf = script.replace('\n', "\r\n");
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend(script.as_bytes());
+        for (label, bytes) in [
+            ("plain", script.as_bytes().to_vec()),
+            ("no final newline", want.as_bytes().to_vec()),
+            ("extra final newlines", format!("{script}\n\n").into_bytes()),
+            ("crlf", crlf.clone().into_bytes()),
+            ("utf-8 bom", bom),
+            ("utf-16 le, crlf", utf16(&crlf, true)),
+            ("utf-16 be", utf16(script, false)),
+        ] {
+            assert_eq!(reviewed_text(&bytes).as_deref(), Ok(want), "{label}");
+        }
+    }
+
+    /// A file that is no text at all is refused, not compared — it can only
+    /// be the wrong file.
+    #[test]
+    fn a_file_that_is_not_text_is_refused() {
+        assert!(reviewed_text(&[0xC3, 0x28]).is_err(), "invalid UTF-8");
+        assert!(
+            reviewed_text(&[0xFF, 0xFE, 0x41]).is_err(),
+            "half a UTF-16 unit"
+        );
+        // UTF-16 with no byte-order mark is valid UTF-8 with a NUL after
+        // every ASCII character, and was read as a script that differs (8)
+        // rather than refused as the wrong file (2). No script has a NUL.
+        let unmarked: Vec<u8> = "DROP TABLE old;"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(reviewed_text(&unmarked).is_err(), "UTF-16 with no BOM");
+    }
+
+    /// **Everything inside the script still counts**: one character changed
+    /// on one line is a difference, named by line so it can be found.
+    #[test]
+    fn a_changed_line_is_named_by_its_number() {
+        let reviewed = "CREATE TABLE a (\n  id INT\n);";
+        let now = "CREATE TABLE a (\n  id BIGINT\n);";
+        let d = first_difference(reviewed, now).expect("they differ");
+        assert_eq!(d.line, 2);
+        assert_eq!(d.reviewed.as_deref(), Some("  id INT"));
+        assert_eq!(d.now.as_deref(), Some("  id BIGINT"));
+        assert_eq!(first_difference(reviewed, reviewed), None);
+        // Indentation is part of the line.
+        assert!(first_difference("a\n  b", "a\n b").is_some());
+    }
+
+    /// A plan that grew or shrank differs where one of them ends.
+    #[test]
+    fn a_plan_that_grew_or_shrank_differs_where_one_ends() {
+        let d = first_difference("a;\nb;", "a;\nb;\nc;").unwrap();
+        assert_eq!(
+            (d.line, d.reviewed, d.now.as_deref()),
+            (3, None, Some("c;"))
+        );
+        let d = first_difference("a;\nb;", "a;").unwrap();
+        assert_eq!(
+            (d.line, d.reviewed.as_deref(), d.now),
+            (2, Some("b;"), None)
+        );
+    }
+
+    /// **An empty reviewed file matches only an empty plan** — what `compare`
+    /// printed for two databases that agreed. A plan against it means they
+    /// moved apart since; an empty plan against a reviewed script means
+    /// someone applied it already. Both are "not what was reviewed".
+    #[test]
+    fn an_empty_review_matches_only_nothing_to_do() {
+        assert_eq!(first_difference("", ""), None);
+        let d = first_difference("", "DROP TABLE old;").unwrap();
+        assert_eq!((d.line, d.reviewed), (1, None));
+        let d = first_difference("DROP TABLE old;", "").unwrap();
+        assert_eq!((d.line, d.now), (1, None));
+    }
+
+    /// The script compared is the one printed, normalised as the file is.
+    #[test]
+    fn the_printed_script_is_compared_as_the_file_is() {
+        let p = plan(&["old"], &["new"]);
+        assert_eq!(
+            printed_text(&p),
+            p.export_script()
+                .replace("\r\n", "\n")
+                .trim_end_matches('\n')
+        );
+        assert_eq!(printed_text(&plan(&["a"], &["a"])), "");
+    }
+
+    /// The refusal says which file, where, and that nothing ran.
+    #[test]
+    fn the_mismatch_message_says_where_and_that_nothing_ran() {
+        let d = first_difference("a;\nb;", "a;\nc;").unwrap();
+        let m = d.message("plan.sql");
+        assert!(m.contains("plan.sql") && m.contains("line 2"), "{m}");
+        assert!(m.contains("b;") && m.contains("c;"), "{m}");
+        assert!(m.contains("nothing was run"), "{m}");
+        // A side that has ended has nothing on that line.
+        let d = first_difference("a;", "").unwrap();
+        assert!(
+            d.message("p.sql").contains("the plan now has nothing"),
+            "{}",
+            d.message("p.sql")
+        );
     }
 
     /// `approved` reads the connection's own flag: no caller gets to say
