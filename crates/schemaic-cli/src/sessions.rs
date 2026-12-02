@@ -57,6 +57,13 @@ pub fn sessions_result(sessions: &[SessionInfo]) -> ResultSet {
     )
 }
 
+/// Why `sessions` (and `kill`) will not run, said before anything is dialled
+/// (exit 2): an engine with no server sessions
+/// ([`schemaic_core::activity::supports_activity`]). Pure.
+pub fn sessions_refusal(dialect: SqlDialect) -> Option<&'static str> {
+    (!supports_activity(dialect)).then_some("this engine has no server sessions")
+}
+
 /// Why `kill` stops before anything is dialled: the sentence for stderr, the
 /// exit, and the hint that follows it, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,12 +87,8 @@ pub fn kill_gate(
 ) -> Result<(), KillStop> {
     use crate::run::Exit;
     let stop = |why: String, exit, hint| Err(KillStop { why, exit, hint });
-    if !supports_activity(dialect) {
-        return stop(
-            "this engine has no server sessions".into(),
-            Exit::Usage,
-            None,
-        );
+    if let Some(why) = sessions_refusal(dialect) {
+        return stop(why.into(), Exit::Usage, None);
     }
     if !supports_kill_kind(dialect, kind) {
         return stop(KIND_REFUSAL.into(), Exit::Usage, None);
@@ -296,6 +299,20 @@ mod tests {
                 .unwrap()
                 .contains("not running a statement")
         );
+    }
+
+    /// `sessions` on a file engine is exit 2 before anything is dialled.
+    #[test]
+    fn only_a_server_has_sessions() {
+        for d in [SqlDialect::MySql, SqlDialect::Postgres, SqlDialect::MsSql] {
+            assert_eq!(sessions_refusal(d), None, "{d:?}");
+        }
+        for d in [SqlDialect::Sqlite, SqlDialect::DuckDb] {
+            assert_eq!(
+                sessions_refusal(d),
+                Some("this engine has no server sessions")
+            );
+        }
     }
 
     /// **The order before anything is dialled is the contract**: an engine

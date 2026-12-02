@@ -8,6 +8,12 @@ is decided here, which rows a pattern keeps, how an account is named on a row an
 and revoking would go through `Db::run_ddl` and the preview every generated statement is shown in
 before it runs (`invariants.md`), and that preview has no headless form; nothing here writes, and
 no flag on the three commands asks to.
+**`vars_refusal(dialect, status)` and `accounts_refusal(dialect)` are what the runners refuse
+before anything is dialled**, each a sentence or `None` that `run.rs` prints as a `warn` and exit
+2: `--status` where `server_vars::supports_status` is false — every engine but MySQL and MariaDB —
+and `users` or `grants` where `users::supports_users` is, SQLite and DuckDB having no accounts
+(`the_pre_dial_refusals_answer_by_capability`). Both ask a capability of the dialect, never the
+engine. They were inline in `run.rs` until the R2-L6-01 finding, untested.
 **`vars_result(vars, pattern)` filters through `server_vars::var_matches`, the viewer's own
 search** — a case-insensitive substring of the name, the value or the description — rather than a
 second predicate, so `schemaic vars utf8` finds what typing *utf8* in the viewer finds; `None`

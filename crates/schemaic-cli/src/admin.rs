@@ -14,6 +14,25 @@ use schemaic_core::users::{Grants, Principal, PrincipalKind};
 
 use crate::perf::{col, opt_text, text};
 
+/// Why `vars` will not run, said before anything is dialled (exit 2):
+/// `--status` on an engine with no status list
+/// ([`schemaic_core::server_vars::supports_status`]). Pure.
+pub fn vars_refusal(
+    dialect: schemaic_core::intel::SqlDialect,
+    status: bool,
+) -> Option<&'static str> {
+    (status && !schemaic_core::server_vars::supports_status(dialect))
+        .then_some("only MySQL and MariaDB keep a status list; leave out --status for the settings")
+}
+
+/// Why `users` and `grants` will not run, said before anything is dialled
+/// (exit 2): an engine with no accounts
+/// ([`schemaic_core::users::supports_users`]). Pure.
+pub fn accounts_refusal(dialect: schemaic_core::intel::SqlDialect) -> Option<&'static str> {
+    (!schemaic_core::users::supports_users(dialect))
+        .then_some("this engine has no accounts: whoever can open the file can do anything to it")
+}
+
 /// The settings matching `pattern` — [`var_matches`], the viewer's own search:
 /// a case-insensitive substring of the name, the value or the description.
 /// `None` keeps them all.
@@ -139,6 +158,29 @@ pub fn grant_notes(grants: &[(&Principal, Grants)]) -> Vec<String> {
 mod tests {
     use super::*;
     use schemaic_core::users::{AccountAttribute, GrantsNote};
+
+    /// **Asked before anything is dialled**, so each is exit 2 with nothing
+    /// sent: `--status` where no status list exists, and accounts on a file.
+    #[test]
+    fn the_pre_dial_refusals_answer_by_capability() {
+        use schemaic_core::intel::SqlDialect as D;
+        assert_eq!(vars_refusal(D::MySql, true), None);
+        for d in [D::Postgres, D::MsSql, D::Sqlite, D::DuckDb] {
+            assert!(vars_refusal(d, true).unwrap().contains("--status"), "{d:?}");
+        }
+        for d in D::ALL {
+            assert_eq!(vars_refusal(d, false), None, "{d:?}");
+        }
+        for d in [D::MySql, D::Postgres, D::MsSql] {
+            assert_eq!(accounts_refusal(d), None, "{d:?}");
+        }
+        for d in [D::Sqlite, D::DuckDb] {
+            assert!(
+                accounts_refusal(d).unwrap().contains("no accounts"),
+                "{d:?}"
+            );
+        }
+    }
 
     fn account(name: &str, host: Option<&str>, system: bool) -> Principal {
         Principal {

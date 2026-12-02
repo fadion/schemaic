@@ -60,6 +60,22 @@ impl Described {
     }
 }
 
+/// Why `describe` will not run, said before anything is dialled (exit 2):
+/// `--ddl` in CSV, which cannot hold the statement. Pure.
+pub fn describe_refusal(ddl: bool, format: crate::format::Format) -> Option<&'static str> {
+    (ddl && format == crate::format::Format::Csv).then_some(
+        "--ddl adds a CREATE statement, which CSV cannot hold; use table, vertical, json or jsonl",
+    )
+}
+
+/// Why `search` will not run, said before anything is dialled (exit 2):
+/// blank text, which would read the whole catalogue to find nothing. Pure.
+pub fn search_refusal(text: &str) -> Option<&'static str> {
+    text.trim()
+        .is_empty()
+        .then_some("search for what? The text is empty")
+}
+
 /// Resolve `table` in a catalogue already read ([`find_described`]). Pure.
 pub fn describe_in(schema: DbSchema, table: &str) -> Result<Described, Lookup> {
     let index = find_index(&schema, table).ok_or(Lookup::NotFound)?;
@@ -537,6 +553,24 @@ mod tests {
             .flat_map(|d| d.hits.as_ref().map(|h| h.as_slice()).unwrap_or(&[]))
             .map(|h| (h.tier, h.kind, h.name.clone()))
             .collect()
+    }
+
+    /// **Refused before anything is dialled**: a statement has no place in a
+    /// CSV — which printed the rows as CSV with a raw CREATE after them in the
+    /// same stream, exit 0 — and a blank search would read a whole catalogue
+    /// to find nothing.
+    #[test]
+    fn describe_and_search_refuse_what_cannot_mean_anything_before_dialling() {
+        use crate::format::Format;
+        assert!(describe_refusal(true, Format::Csv).unwrap().contains("CSV"));
+        for f in [Format::Table, Format::Vertical, Format::Json, Format::Jsonl] {
+            assert_eq!(describe_refusal(true, f), None, "{f:?}");
+        }
+        assert_eq!(describe_refusal(false, Format::Csv), None);
+        for blank in ["", "   ", "\t\n"] {
+            assert!(search_refusal(blank).is_some(), "{blank:?}");
+        }
+        assert_eq!(search_refusal(" orders "), None);
     }
 
     /// **`describe --ddl` reads the columns of the table it prints the DDL

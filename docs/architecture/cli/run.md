@@ -246,7 +246,8 @@ view named 'x' in <db>", exit 2** — the command named something that is not th
 connection that is not there is.
 **`describe --ddl`, `sample` and `search` read through `inspect.rs`, the lookup and the search the
 MCP tools make** (`cli/inspect.md`). `describe --ddl` refuses `--format csv` first, before a
-connection is selected — a `CREATE` statement has no place in a CSV — then hands over to
+connection is selected — a `CREATE` statement has no place in a CSV, and the sentence is
+`inspect::describe_refusal`'s, pure and tested there (`cli/inspect.md`) — then hands over to
 `describe_with_ddl`, which **resolves the table once, in the catalogue, and reads both halves off
 that one table**. It used to resolve the name twice: the rows through `run_catalog` and
 `catalog::describe_sql`, which reads the name as a query would (`to_regclass` through the search
@@ -257,7 +258,9 @@ whose bare name prefers `public` — so with `app.orders` and `public.orders` on
 (no database is its `warn`, the `Refused` hint and exit 2), `connect`, then
 `inspect::describe_lookup` under `--timeout` — so a name the catalogue does not have is exit 2
 with a `hint:` to name it as `tables` lists it before any column is read, and a read that failed
-or ran out of time is `schema_read_failed`'s line and exit 4. The columns are then
+or ran out of time is `schema_read_failed`'s line and exit 4. Both arms return through
+`lookup_exit(&Lookup)`, the pure split — `NotFound` 2, `Failed` and `TimedOut` 4 — that a script
+retrying on 4 depends on (`a_lookup_maps_missing_to_2_and_a_failed_read_to_4`). The columns are then
 `Described::columns_sql`, `catalog::describe_found_sql` over the found table's own namespace and
 name (`cli/catalog.md`), asked of `query::gate` and read with `query::read_only_query` on the
 handle the lookup opened — one dial, where the old flow dialled twice. As with `sample` below,
@@ -281,7 +284,8 @@ exit 3 after a login. And `ReadOnly` refuses the PostgreSQL path that shadows a 
 why `mcp.rs`'s `sample` left it (`cli/mcp.md`), so on such a database `schemaic sample` is refused
 where `sample_rows` answers. Its failures are `run_query`'s, through `exit_for_no_rows`.
 **`search <text>` is `search_objects` with a `database`, as rows.** `select_conn`, `perf_database`
-— the search reads one database in full, and none is exit 2 — then a blank text refused, exit 2,
+— the search reads one database in full, and none is exit 2 — then a blank text refused by
+`inspect::search_refusal`, exit 2,
 then `connect`, `inspect::read_schema` under `--timeout` (a failure `schema_read_failed`'s exit
 4), and `inspect::search` over that one catalogue with `full` set and `--limit` as its cap,
 printed through `inspect::search_result` and `emit_rows`. **Nothing found is an answer**: exit 0,
@@ -347,12 +351,14 @@ form). Each is `select_conn`, then what can be refused without the server, then 
 the reads under `with_deadline_read`; as for the performance commands, no text gate is asked and
 no `Enforce` session opened, the SQL sent being the database layer's own catalogue reads.
 **`vars`** refuses `--status` where `server_vars::supports_status` is false — every engine but
-MySQL and MariaDB — with a `warn` and exit 2 before connecting, rather than leaving it to
+MySQL and MariaDB — with `admin::vars_refusal(dialect, status)`'s sentence as a `warn` and exit 2
+before connecting, rather than leaving it to
 `Db::fetch_server_vars`' own refusal after `connect` had read the keyring and opened any tunnel.
 It then reads the settings or the counters and filters them through `admin::vars_result`; a
 pattern that matches nothing is exit 0 and no rows, with a note on stderr, as `search`'s empty
 answer is. **`users` and `grants` refuse
-an engine with no accounts first** — `accounts_refusal`, `users::supports_users` asked of the
+an engine with no accounts first** — `accounts_refusal`, which warns with
+`admin::accounts_refusal(dialect)`'s sentence, `users::supports_users` asked of the
 saved connection's dialect, a `warn` and exit 2 before dialling, so SQLite and DuckDB are told
 whoever can open the file can do anything to it. Both pass `database_for`'s answer down, since
 `Db::fetch_principals` reads SQL Server's database users in it and `Db::fetch_grants` PostgreSQL's
@@ -367,12 +373,17 @@ the `format!` label hoisted into `what` above it**, for `deadline.rs`'s lexical 
 performance commands' are. The rows are `admin::grants_result`, then each distinct grant note
 once (`admin::grant_notes`) and the account list's note, all on stderr. A failed or timed-out
 read is `with_deadline_read`'s line and exit 4, and on `grants` one account's failure ends the
-command with nothing printed. The runners have no unit test of their own; their arguments are
-`args.rs`'s, their tables `admin.rs`'s.
+command with nothing printed. The runners still dial, so none is tested end to end, but what each
+decides before dialling is: the two refusals are `admin.rs`'s pure functions
+(`the_pre_dial_refusals_answer_by_capability`), their arguments `args.rs`'s and their tables
+`admin.rs`'s. The refusals were inline `if`s in the runners until the R2-L6-01 finding, with no
+test holding them — as were `describe --ddl`'s, `search`'s, `sessions`'s and the lookup's exit,
+each now a pure function beside its module.
 **`sessions` and `kill` are *Server activity*'s list and its Kill on the command line**
 (`cli/sessions.md`). **`sessions`** is `select_conn`, then `no_sessions_refusal` —
-`activity::supports_activity` asked of the saved connection's dialect, a `warn` and exit 2 before
-dialling, so SQLite and DuckDB are told they have no server sessions — then `connect` and
+`sessions::sessions_refusal`, `activity::supports_activity` asked of the saved connection's
+dialect, a `warn` and exit 2 before dialling, so SQLite and DuckDB are told they have no server
+sessions (`only_a_server_has_sessions`) — then `connect` and
 `read_sessions`: `Db::fetch_sessions` under `with_deadline_read`, then `activity::prepare`, the
 panel's own sort and `blocks` derivation, which also answers whether the list was cut at
 `activity::MAX_SESSIONS`. The rows are `sessions::sessions_result` through `emit_rows`; an empty
@@ -381,7 +392,7 @@ stderr. As for the reads above, no text gate is asked and no `Enforce` session o
 **`kill <id>` is the one write among the server commands, and is asked of as `exec` is.** Its
 order is the contract, and after `select_conn` it is **`sessions::kill_gate`'s**, a pure function
 returning a `KillStop` (the sentence, the exit, the hint) that `kill` only prints: an engine with
-no server sessions (`activity::supports_activity`, exit 2); `supports_kill_kind` — SQL Server has
+no server sessions (`sessions_refusal`, the sentence `sessions` gives, exit 2); `supports_kill_kind` — SQL Server has
 no `--query`, a cancel that keeps the session — exit 2; a read-only connection, saved or
 `--read-only` beside a `--url`, refused with `activity::read_only_refusal`'s sentence, exit 3; and
 without `--yes`, `sessions::kill_question` — the panel's confirm for a session known only by its
@@ -409,7 +420,8 @@ output flags. **There is no MCP twin** (`cli/mcp.md`).
 **`--watch N` re-runs `locks`, `statements` or `sessions` every N seconds** through `watched(watch,
 out, tick)`: without the flag it is one tick, the command as it always was; with it,
 `watch::draw_for` is asked before the first tick, so `--watch` with `--format json` is a `warn`
-and exit 2 with nothing read, and then `watch::watch` runs the tick until Ctrl+C or a tick that
+and exit 2 with nothing read (`watching_json_is_refused_before_the_first_tick`, which counts the
+ticks run: none with the flag, one without it), and then `watch::watch` runs the tick until Ctrl+C or a tick that
 does not exit 0 (`cli/watch.md`). Each tick is the whole runner — `select_conn`, `connect`, the
 read — so every tick dials afresh, the one-connection-per-operation rule kept at the tick's grain.
 **`export` is `run_export`, `run_query`'s order with the format judged first.** The format is

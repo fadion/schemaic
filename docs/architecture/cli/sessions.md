@@ -21,8 +21,13 @@ that statement were still running — on exactly the rows a lock wait points at,
 idle-in-transaction holders (`a_session_row_shows_only_a_statement_that_is_running`, which holds
 a `Blocked` session's statement in and an `Idle in txn` one's out). The cells are `cli/perf.rs`'s
 `col`, `text` and `opt_text`.
+**`sessions_refusal(dialect)` is "this engine has no server sessions" where
+`activity::supports_activity` is false, else `None`** — SQLite and DuckDB — and is asked before
+anything is dialled, exit 2, by `run.rs`'s `no_sessions_refusal` for `sessions` and as
+`kill_gate`'s first rung, so the two commands refuse a file engine in one sentence
+(`only_a_server_has_sessions`). It was inline in `run.rs` until the R2-L6-01 finding.
 **`kill_gate(dialect, kind, id, read_only, yes)` is `kill`'s guard before anything is dialled,
-in its order** — an engine with no server sessions (`activity::supports_activity`), then a kind
+in its order** — an engine with no server sessions (`sessions_refusal`), then a kind
 the engine lacks (both `Exit::Usage`: the command cannot mean anything there), then a read-only
 connection, `read_only` being the saved flag or `--read-only` (`Exit::Refused`, no hint), then no
 `--yes`, `kill_question`'s sentence with the hint "add --yes to go ahead" (`Exit::Refused`). It

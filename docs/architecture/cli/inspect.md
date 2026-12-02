@@ -70,6 +70,12 @@ so and still count where it looked (`a_database_that_could_not_be_read_keeps_its
 `search_result` is `schemaic search`'s rows — `kind`, `name`, `found_in` (`Tier::word`: `name`,
 `column` or `definition`) and `snippet`, the matching line of a definition — built with
 `cli/perf.rs`'s cell helpers (`a_search_becomes_one_row_per_hit`).
+**`describe_refusal(ddl, format)` and `search_refusal(text)` are the CLI's two refusals before
+anything is dialled**, both exit 2 in `run.rs`: `--ddl` with `--format csv`, since a CSV cannot
+hold a `CREATE` statement, and a blank search text, which would read a whole catalogue to find
+nothing. They were inline in `run.rs` until the R2-L6-01 finding; now each returns the sentence or
+`None` and is pinned (`describe_and_search_refuse_what_cannot_mean_anything_before_dialling`).
+The MCP tools do not ask them.
 **This module's catalogue read is under `deadline.rs`'s gate.** `read_schema` is wrapped, and
 `inspect.rs` is in the list `no_database_read_in_this_crate_is_awaited_without_a_deadline`
 scans beside `query.rs`, `exec.rs` and `run.rs`: the `fetch_schema` reads `describe_table`,

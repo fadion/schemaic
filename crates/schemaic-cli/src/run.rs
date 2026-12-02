@@ -2640,10 +2640,8 @@ async fn describe(
     timeout: Duration,
 ) -> Exit {
     // Before anything is read: a statement has no place in a CSV.
-    if ddl && out.format == Format::Csv {
-        warn(
-            "--ddl adds a CREATE statement, which CSV cannot hold; use table, vertical, json or jsonl",
-        );
+    if let Some(why) = crate::inspect::describe_refusal(ddl, out.format) {
+        warn(why);
         return Exit::Usage;
     }
     if ddl {
@@ -2776,14 +2774,27 @@ async fn lookup_table(
             db,
             _tunnel: tunnel,
         }),
-        Err(crate::inspect::Lookup::NotFound) => {
+        Err(e @ crate::inspect::Lookup::NotFound) => {
             warn(&format!("no table or view named '{table}' in {database}"));
             hint(
                 "name it as `schemaic tables` lists it — `sales.orders` outside the default schema",
             );
-            Err(Exit::Usage)
+            Err(lookup_exit(&e))
         }
-        Err(e) => Err(schema_read_failed(&database, &e)),
+        Err(e) => {
+            schema_read_failed(&database, &e);
+            Err(lookup_exit(&e))
+        }
+    }
+}
+
+/// The exit a failed [`crate::inspect::describe_lookup`] ends in: a name the
+/// catalogue does not hold is the command's, 2; a catalogue that could not be
+/// read, or not in time, is the server's, 4 — "retrying may work". Pure.
+fn lookup_exit(e: &crate::inspect::Lookup) -> Exit {
+    match e {
+        crate::inspect::Lookup::NotFound => Exit::Usage,
+        crate::inspect::Lookup::Failed(_) | crate::inspect::Lookup::TimedOut(_) => Exit::Failed,
     }
 }
 
@@ -2864,8 +2875,8 @@ async fn search(
         Ok(d) => d,
         Err(exit) => return exit,
     };
-    if text.trim().is_empty() {
-        warn("search for what? The text is empty");
+    if let Some(why) = crate::inspect::search_refusal(text) {
+        warn(why);
         return Exit::Usage;
     }
     let (db, _tunnel) = match connect(conn, &target.conn, timeout).await {
@@ -3228,8 +3239,8 @@ async fn sessions(conns: &[Connection], args: &ConnArgs, out: Output, timeout: D
 /// sessions ([`schemaic_core::activity::supports_activity`]).
 fn no_sessions_refusal(conn: &Connection) -> Option<Exit> {
     let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
-    (!schemaic_core::activity::supports_activity(dialect)).then(|| {
-        warn("this engine has no server sessions");
+    crate::sessions::sessions_refusal(dialect).map(|why| {
+        warn(why);
         Exit::Usage
     })
 }
@@ -3337,15 +3348,15 @@ async fn vars(
     out: Output,
     timeout: Duration,
 ) -> Exit {
-    use schemaic_core::server_vars::{self as sv, VarKind};
+    use schemaic_core::server_vars::VarKind;
     let conn = match select_conn(conns, args) {
         Ok(c) => c,
         Err(exit) => return exit,
     };
     let conn = &*conn;
     let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
-    if status && !sv::supports_status(dialect) {
-        warn("only MySQL and MariaDB keep a status list; leave out --status for the settings");
+    if let Some(why) = crate::admin::vars_refusal(dialect, status) {
+        warn(why);
         return Exit::Usage;
     }
     let kind = if status {
@@ -3383,8 +3394,8 @@ async fn vars(
 /// ([`schemaic_core::users::supports_users`]).
 fn accounts_refusal(conn: &Connection) -> Option<Exit> {
     let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
-    (!schemaic_core::users::supports_users(dialect)).then(|| {
-        warn("this engine has no accounts: whoever can open the file can do anything to it");
+    crate::admin::accounts_refusal(dialect).map(|why| {
+        warn(why);
         Exit::Usage
     })
 }
@@ -4354,6 +4365,49 @@ mod tests {
     use super::*;
     use crate::args::Cli;
     use schemaic_core::intel::SqlDialect;
+
+    /// **A name the catalogue does not hold is the command's fault, exit 2;
+    /// a catalogue that could not be read is the server's, exit 4** — the
+    /// split a script retrying on 4 depends on.
+    #[test]
+    fn a_lookup_maps_missing_to_2_and_a_failed_read_to_4() {
+        use crate::inspect::Lookup;
+        assert_eq!(lookup_exit(&Lookup::NotFound), Exit::Usage);
+        assert_eq!(lookup_exit(&Lookup::Failed("gone".into())), Exit::Failed);
+        assert_eq!(
+            lookup_exit(&Lookup::TimedOut(Duration::from_secs(3))),
+            Exit::Failed
+        );
+    }
+
+    /// **`--watch` with `json` reads nothing**: the format is asked before the
+    /// first tick, so the refusal is exit 2 with no tick run.
+    #[tokio::test]
+    async fn watching_json_is_refused_before_the_first_tick() {
+        let mut runs = 0;
+        let exit = watched(
+            &crate::args::WatchArgs { watch: Some(2) },
+            Output::from(Format::Json),
+            || {
+                runs += 1;
+                async { Exit::Ok }
+            },
+        )
+        .await;
+        assert_eq!(exit, Exit::Usage);
+        assert_eq!(runs, 0);
+        // Without --watch, json runs once.
+        let exit = watched(
+            &crate::args::WatchArgs { watch: None },
+            Output::from(Format::Json),
+            || {
+                runs += 1;
+                async { Exit::Ok }
+            },
+        )
+        .await;
+        assert_eq!((exit, runs), (Exit::Ok, 1));
+    }
 
     /// **A notice about a connection is said once per run**, however many
     /// times the run looks the connection up. `apply` looks its target up
