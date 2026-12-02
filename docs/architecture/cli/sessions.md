@@ -21,18 +21,39 @@ that statement were still running — on exactly the rows a lock wait points at,
 idle-in-transaction holders (`a_session_row_shows_only_a_statement_that_is_running`, which holds
 a `Blocked` session's statement in and an `Idle in txn` one's out). The cells are `cli/perf.rs`'s
 `col`, `text` and `opt_text`.
-**`kill_refusal(dialect, kind, id, sessions)` says why `kill` will not run, or `None`.** The kind
-is one the engine lacks — `activity::supports_kill_kind`, which says no to `--query` on SQL Server,
-where no statement cancels another session's request and leaves it standing (`db/mssql.md`) — and
-the sentence says to leave `--query` out; or the id is not in `sessions`, "no session N on this
-server", pointing at `schemaic sessions`; or **a cancel is asked of a session with no statement in
-flight**, `KillKind::applies_to`, the panel's own rule — the server accepts such a cancel and does
-nothing, and `kill` would then report one that never happened
-(`kill_refuses_a_kind_the_engine_lacks_and_a_session_that_is_not_there`). `run.rs` asks the
-capability itself before dialling, borrowing this function's sentence with an empty list, and
-asks the whole of it after reading the live list. **The list check catches an id that has gone,
-not one the server has since handed to another connection** — PostgreSQL and SQL Server both
-reuse ids (`core/activity.md`) — so the id stays the caller's word.
+**`kill_gate(dialect, kind, id, read_only, yes)` is `kill`'s guard before anything is dialled,
+in its order** — an engine with no server sessions (`activity::supports_activity`), then a kind
+the engine lacks (both `Exit::Usage`: the command cannot mean anything there), then a read-only
+connection, `read_only` being the saved flag or `--read-only` (`Exit::Refused`, no hint), then no
+`--yes`, `kill_question`'s sentence with the hint "add --yes to go ahead" (`Exit::Refused`). It
+returns a `KillStop { why, exit, hint }` that `run.rs` prints and exits with, and is pure so the
+order can be held by a test: the ladder was inline `if`s in `run::kill` before the S2-L6-01
+finding, with nothing pinning it. **The read-only refusal must stay above the question** — a
+read-only connection without `--yes` is told it is refused, not asked a question whose answer
+would not help, which is `exec`'s rule that `--yes` answers a question and never a refusal
+(`the_kill_gate_refuses_in_its_order_before_dialling`, which asserts that case equal to the
+read-only refusal with `--yes`).
+**`kill_refusal(dialect, kind, id, sessions, truncated)` says why `kill` will not run once the
+live list is read, or `None`.** The kind is one the engine lacks — `activity::supports_kill_kind`,
+which says no to `--query` on SQL Server, where no statement cancels another session's request and
+leaves it standing (`db/mssql.md`) — and the sentence says to leave `--query` out (the same
+`KIND_REFUSAL` text `kill_gate` gives before dialling); or the id is not in `sessions`, "no session
+N on this server", pointing at `schemaic sessions`; or **a cancel is asked of a session with no
+statement in flight**, `KillKind::applies_to`, the panel's own rule — the server accepts such a
+cancel and does nothing, and `kill` would then report one that never happened
+(`kill_refuses_a_kind_the_engine_lacks_and_a_session_that_is_not_there`). **`truncated` is the list
+having been cut at `activity::MAX_SESSIONS`, and then an id it does not hold proves nothing.**
+`kill` used to discard the flag `read_sessions` returns and called a live session past the first
+500 "no session N on this server" (S2-L1-03). With a cut list, ending a session is let through,
+the server being the judge of an id that is not there — MySQL's 1094, SQL Server's "not an active
+process ID", PostgreSQL's `false` read by `activity::kill_verdict` — and `--query` is refused with
+a sentence saying the id is not among the first 500 and whether it is running a statement could
+not be checked, sending the user to leave out `--query` or cancel from *Server activity*: a
+cancel's one check needs the row, and the server accepts a cancel of an idle session silently. An
+id the cut list does hold is still judged by its row, and an uncut list keeps "no session N"
+(`an_id_past_the_cut_is_not_called_absent`). **The list check catches an id that has gone, not
+one the server has since handed to another connection** — PostgreSQL and SQL Server both reuse ids
+(`core/activity.md`) — so the id stays the caller's word.
 **`kill_question(kind, id, dialect)` is what `kill` without `--yes` says**: `activity::kill_confirm`'s
 body for a `SessionInfo` carrying nothing but the id, since the question is asked before anything
 is dialled and nothing else about the session is known. `kill_confirm` names such a session as

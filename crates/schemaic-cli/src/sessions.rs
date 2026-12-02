@@ -8,7 +8,8 @@
 //! saying `--yes`, ends one from here.
 
 use schemaic_core::activity::{
-    KillKind, SessionInfo, SessionState, kill_confirm, supports_kill_kind,
+    KillKind, MAX_SESSIONS, SessionInfo, SessionState, kill_confirm, read_only_refusal,
+    supports_activity, supports_kill_kind,
 };
 use schemaic_core::intel::SqlDialect;
 use schemaic_core::model::{ResultSet, Value};
@@ -56,26 +57,93 @@ pub fn sessions_result(sessions: &[SessionInfo]) -> ResultSet {
     )
 }
 
-/// Why `kill` will not run: the kind is not one this engine has, there is no
-/// such session, or a cancel was asked of a session running nothing. `None`
-/// lets it through. Pure.
+/// Why `kill` stops before anything is dialled: the sentence for stderr, the
+/// exit, and the hint that follows it, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KillStop {
+    pub why: String,
+    pub exit: crate::run::Exit,
+    pub hint: Option<&'static str>,
+}
+
+/// **`kill`'s guard, in its order, before anything is dialled** — an engine
+/// with no server sessions, then a kind of kill it lacks (both exit 2: the
+/// command cannot mean anything here), then a read-only connection, refused
+/// whatever `--yes` says, then the question `--yes` answers (both exit 3).
+/// `read_only` is the connection's flag or `--read-only`. Pure.
+pub fn kill_gate(
+    dialect: SqlDialect,
+    kind: KillKind,
+    id: i64,
+    read_only: bool,
+    yes: bool,
+) -> Result<(), KillStop> {
+    use crate::run::Exit;
+    let stop = |why: String, exit, hint| Err(KillStop { why, exit, hint });
+    if !supports_activity(dialect) {
+        return stop(
+            "this engine has no server sessions".into(),
+            Exit::Usage,
+            None,
+        );
+    }
+    if !supports_kill_kind(dialect, kind) {
+        return stop(KIND_REFUSAL.into(), Exit::Usage, None);
+    }
+    if read_only {
+        return stop(
+            format!("refused: {}", read_only_refusal(kind)),
+            Exit::Refused,
+            None,
+        );
+    }
+    if !yes {
+        return stop(
+            format!("refused: {}", kill_question(kind, id, dialect)),
+            Exit::Refused,
+            Some("add --yes to go ahead"),
+        );
+    }
+    Ok(())
+}
+
+const KIND_REFUSAL: &str = "this engine cannot cancel a statement and keep its session; \
+                            leave out --query to end the session";
+
+/// Why `kill` will not run, once the server's list is read: the kind is not
+/// one this engine has, there is no such session, or a cancel was asked of a
+/// session running nothing. `None` lets it through. Pure.
+///
+/// **`truncated` is the list having been cut** at [`MAX_SESSIONS`], and then
+/// an id missing from it proves nothing. Ending such a session is let through
+/// — the server refuses an id that is not there itself (MySQL's 1094, SQL
+/// Server's "not an active process ID", PostgreSQL's `false`, read by
+/// `activity::kill_verdict`). A cancel is refused, since its one check — that
+/// a statement is in flight — needs the row, and the server accepts a cancel
+/// of an idle session and does nothing.
 pub fn kill_refusal(
     dialect: SqlDialect,
     kind: KillKind,
     id: i64,
     sessions: &[SessionInfo],
+    truncated: bool,
 ) -> Option<String> {
     if !supports_kill_kind(dialect, kind) {
-        return Some(
-            "this engine cannot cancel a statement and keep its session; \
-             leave out --query to end the session"
-                .to_string(),
-        );
+        return Some(KIND_REFUSAL.to_string());
     }
     let Some(s) = sessions.iter().find(|s| s.id == id) else {
-        return Some(format!(
-            "no session {id} on this server; `schemaic sessions` lists them"
-        ));
+        return match (truncated, kind) {
+            (false, _) => Some(format!(
+                "no session {id} on this server; `schemaic sessions` lists them"
+            )),
+            (true, KillKind::Session) => None,
+            (true, KillKind::Query) => Some(format!(
+                "session {id} is not among the first {MAX_SESSIONS} sessions the server \
+                 listed, and there are more, so whether it is running a statement could \
+                 not be checked; leave out --query to end the session, or cancel it from \
+                 Server activity"
+            )),
+        };
     };
     // The panel's own rule (`KillKind::applies_to`): the server accepts a
     // cancel for a session with no statement in flight and does nothing, and
@@ -178,27 +246,88 @@ mod tests {
     #[test]
     fn kill_refuses_a_kind_the_engine_lacks_and_a_session_that_is_not_there() {
         let list = [session(7, SessionState::Running, Some("SELECT 1"))];
-        assert!(kill_refusal(SqlDialect::MySql, KillKind::Query, 7, &list).is_none());
-        assert!(kill_refusal(SqlDialect::MySql, KillKind::Session, 7, &list).is_none());
+        assert!(kill_refusal(SqlDialect::MySql, KillKind::Query, 7, &list, false).is_none());
+        assert!(kill_refusal(SqlDialect::MySql, KillKind::Session, 7, &list, false).is_none());
         assert!(
-            kill_refusal(SqlDialect::MsSql, KillKind::Query, 7, &list)
+            kill_refusal(SqlDialect::MsSql, KillKind::Query, 7, &list, false)
                 .unwrap()
                 .contains("--query")
         );
-        assert!(kill_refusal(SqlDialect::MsSql, KillKind::Session, 7, &list).is_none());
+        assert!(kill_refusal(SqlDialect::MsSql, KillKind::Session, 7, &list, false).is_none());
         // A cancel needs a statement in flight: the server accepts one for an
         // idle session and does nothing, which `kill` would report as done.
         let idle = [session(9, SessionState::IdleInTx, Some("SELECT 1"))];
         assert!(
-            kill_refusal(SqlDialect::Postgres, KillKind::Query, 9, &idle)
+            kill_refusal(SqlDialect::Postgres, KillKind::Query, 9, &idle, false)
                 .unwrap()
                 .contains("not running a statement")
         );
-        assert!(kill_refusal(SqlDialect::Postgres, KillKind::Session, 9, &idle).is_none());
+        assert!(kill_refusal(SqlDialect::Postgres, KillKind::Session, 9, &idle, false).is_none());
         assert!(
-            kill_refusal(SqlDialect::Postgres, KillKind::Session, 8, &list)
+            kill_refusal(SqlDialect::Postgres, KillKind::Session, 8, &list, false)
                 .unwrap()
                 .contains("no session 8")
         );
+    }
+
+    /// **A cut list proves nothing about an id it does not hold.** Past the
+    /// first 500 a live session was refused as "no session N on this server".
+    /// Ending one is left to the server, which refuses an id that is not there
+    /// itself; a cancel cannot be, since the server accepts one for an idle
+    /// session and does nothing — so it is refused, saying why.
+    #[test]
+    fn an_id_past_the_cut_is_not_called_absent() {
+        let list = [session(7, SessionState::Running, Some("SELECT 1"))];
+        for d in [SqlDialect::MySql, SqlDialect::Postgres, SqlDialect::MsSql] {
+            assert_eq!(
+                kill_refusal(d, KillKind::Session, 91234, &list, true),
+                None,
+                "{d:?}"
+            );
+        }
+        let cancel = kill_refusal(SqlDialect::Postgres, KillKind::Query, 91234, &list, true)
+            .expect("a cancel cannot be checked");
+        assert!(!cancel.contains("no session"), "{cancel}");
+        assert!(cancel.contains("first 500"), "{cancel}");
+        // An id the cut list does hold is still judged by its row.
+        let idle = [session(9, SessionState::IdleInTx, None)];
+        assert!(
+            kill_refusal(SqlDialect::Postgres, KillKind::Query, 9, &idle, true)
+                .unwrap()
+                .contains("not running a statement")
+        );
+    }
+
+    /// **The order before anything is dialled is the contract**: an engine
+    /// with no sessions, then a kind it lacks (exit 2), then a read-only
+    /// connection — which `--yes` does not answer — then the question (exit 3).
+    #[test]
+    fn the_kill_gate_refuses_in_its_order_before_dialling() {
+        use crate::run::Exit;
+        let gate = |d, kind, read_only, yes| kill_gate(d, kind, 42, read_only, yes);
+        let s = KillKind::Session;
+        let q = KillKind::Query;
+        assert_eq!(gate(SqlDialect::MySql, s, false, true), Ok(()));
+        assert_eq!(
+            gate(SqlDialect::Sqlite, s, true, false).unwrap_err().exit,
+            Exit::Usage
+        );
+        assert_eq!(
+            gate(SqlDialect::DuckDb, q, false, true).unwrap_err().exit,
+            Exit::Usage
+        );
+        let kind = gate(SqlDialect::MsSql, q, true, false).unwrap_err();
+        assert_eq!(kind.exit, Exit::Usage);
+        assert!(kind.why.contains("--query"), "{}", kind.why);
+        let ro = gate(SqlDialect::Postgres, s, true, true).unwrap_err();
+        assert_eq!(ro.exit, Exit::Refused);
+        assert_eq!(ro.hint, None, "--yes cannot answer a read-only connection");
+        // Both failing: the refusal, not the question --yes would answer.
+        let both = gate(SqlDialect::Postgres, s, true, false).unwrap_err();
+        assert_eq!(both, ro);
+        let ask = gate(SqlDialect::Postgres, s, false, false).unwrap_err();
+        assert_eq!(ask.exit, Exit::Refused);
+        assert!(ask.why.contains("session 42"), "{}", ask.why);
+        assert_eq!(ask.hint, Some("add --yes to go ahead"));
     }
 }

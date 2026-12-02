@@ -3251,10 +3251,13 @@ async fn read_sessions(
 /// the command line. **The one write among the server commands**, so it is
 /// asked of as `exec` is: refused on a read-only connection whatever is said,
 /// and without `--yes` refused with the sentence the panel's confirm shows —
-/// both exit 3, before anything is dialled. `--yes` answers the question and
-/// never a refusal. Then the session has to be in the server's list now (exit
-/// 2 if not) — which catches an id that has gone, though not one the server
-/// has since handed to another connection: the id is the caller's word. The
+/// both exit 3, before anything is dialled ([`crate::sessions::kill_gate`],
+/// which holds the order). `--yes` answers the question and never a refusal.
+/// Then the session has to be in the server's list now (exit 2 if not) —
+/// which catches an id that has gone, though not one the server has since
+/// handed to another connection: the id is the caller's word. A list cut at
+/// `MAX_SESSIONS` cannot say an id is absent, so ending one past the cut is
+/// left to the server's own refusal ([`crate::sessions::kill_refusal`]). The
 /// kill itself is `Db::kill_session`, which reads PostgreSQL's refusal through
 /// `activity::kill_verdict`.
 ///
@@ -3274,37 +3277,23 @@ async fn kill(
     };
     let conn = &*conn;
     let dialect = schemaic_core::intel::SqlDialect::from_db_type(&conn.db_type);
-    if let Some(exit) = no_sessions_refusal(conn) {
-        return exit;
-    }
-    if !act::supports_kill_kind(dialect, kind) {
-        warn(
-            &crate::sessions::kill_refusal(dialect, kind, id, &[])
-                .unwrap_or_else(|| "this engine cannot do that kind of kill".to_string()),
-        );
-        return Exit::Usage;
-    }
-    if conn.read_only || args.read_only {
-        warn(&format!("refused: {}", act::read_only_refusal(kind)));
-        return Exit::Refused;
-    }
-    if !yes {
-        warn(&format!(
-            "refused: {}",
-            crate::sessions::kill_question(kind, id, dialect)
-        ));
-        hint("add --yes to go ahead");
-        return Exit::Refused;
+    let read_only = conn.read_only || args.read_only;
+    if let Err(stop) = crate::sessions::kill_gate(dialect, kind, id, read_only, yes) {
+        warn(&stop.why);
+        if let Some(h) = stop.hint {
+            hint(h);
+        }
+        return stop.exit;
     }
     let (db, _tunnel) = match connect(conn, args, timeout).await {
         Ok(v) => v,
         Err(exit) => return exit,
     };
-    let (list, _) = match read_sessions(&db, timeout).await {
+    let (list, truncated) = match read_sessions(&db, timeout).await {
         Ok(l) => l,
         Err(exit) => return exit,
     };
-    if let Some(why) = crate::sessions::kill_refusal(dialect, kind, id, &list) {
+    if let Some(why) = crate::sessions::kill_refusal(dialect, kind, id, &list, truncated) {
         warn(&why);
         return Exit::Usage;
     }

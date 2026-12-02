@@ -212,8 +212,10 @@ Like `exec`'s questions, every kill needs `--yes`. Without it the command exits 
 would happen. On a connection marked **Read-only**, or with `--read-only`, it is refused (exit 3)
 and `--yes` doesn't help. Both refusals come before anything is sent.
 
-An id that isn't in the server's list of sessions right now exits 2. What was done is said on
-stderr. SQLite and DuckDB have no server sessions, so `kill` exits 2 there.
+An id that isn't in the server's list of sessions right now exits 2. The list stops at 500
+sessions, though, and an id past that can't be checked: ending it is left to the server, which
+refuses an id it doesn't have (exit 4), and `--query` on it exits 2, since whether it is running
+anything can't be seen. What was done is said on stderr. SQLite and DuckDB have no server sessions, so `kill` exits 2 there.
 
 The [MCP server](mcp.md) has no kill: an agent is told to send you to **Server activity** in the
 app instead.

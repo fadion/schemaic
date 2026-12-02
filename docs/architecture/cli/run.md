@@ -3,7 +3,7 @@
 `cli/run.rs` — dispatch, and the module that owns the output contract. **stdout is data; stderr
 is everything else** — no banners, no warnings, no progress — which is what makes `--format=json`
 safe to parse and `--format=csv` safe to redirect. The other half is `Exit`, and it has **eight**
-outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` or `sample` table that is not there, `grants`' account that is not there, `kill`'s session that is not there, a performance read the server cannot answer, and `vars --status`, `users`, `grants`, `sessions`, `kill` or `kill --query` on an engine without the list or the kill — below), 3 a guard
+outcomes rather than two: 0 ok, 2 usage (including a connection, `-f` file or `describe` or `sample` table that is not there, `grants`' account that is not there, `kill`'s session that is not there in an uncut list, a performance read the server cannot answer, and `vars --status`, `users`, `grants`, `sessions`, `kill` or `kill --query` on an engine without the list or the kill — below), 3 a guard
 refusal, 4 a server or connection failure, 5 a **write** whose deadline passed after it was
 sent, 6 a read `--limit` cut short, under `query --fail-on-cap` only, 7 an `import` whose file
 the check refused, nothing written (`Exit::Rejected`), 8 an `apply --expect` whose plan made now
@@ -379,17 +379,26 @@ panel's own sort and `blocks` derivation, which also answers whether the list wa
 list is exit 0 with a note that the command's own session is left out, and a cut one says so on
 stderr. As for the reads above, no text gate is asked and no `Enforce` session opened.
 **`kill <id>` is the one write among the server commands, and is asked of as `exec` is.** Its
-order is the contract: `select_conn`; `no_sessions_refusal` (exit 2); `supports_kill_kind` — SQL
-Server has no `--query`, a cancel that keeps the session — exit 2 with `kill_refusal`'s sentence;
-a read-only connection, saved or `--read-only` beside a `--url`, refused with
-`activity::read_only_refusal`'s sentence, exit 3; and without `--yes`, `sessions::kill_question` —
-the panel's confirm for a session known only by its id — with a `hint:` to add `--yes`, exit 3.
-**All four are before anything is dialled**, and **`--yes` answers the question and never a
-refusal**, `exec`'s rule: no flag gets a kill past a read-only connection. Only then `connect`,
-`read_sessions`, and `kill_refusal` against the live list — an id the server no longer lists, or
-`--query` on a session running no statement, is exit 2. **That check catches an id that has gone,
-not one the server has since handed to another connection**: the id is the caller's word, and
-nothing here can tell the two apart. The kill is `Db::kill_session(id, kind)` under
+order is the contract, and after `select_conn` it is **`sessions::kill_gate`'s**, a pure function
+returning a `KillStop` (the sentence, the exit, the hint) that `kill` only prints: an engine with
+no server sessions (`activity::supports_activity`, exit 2); `supports_kill_kind` — SQL Server has
+no `--query`, a cancel that keeps the session — exit 2; a read-only connection, saved or
+`--read-only` beside a `--url`, refused with `activity::read_only_refusal`'s sentence, exit 3; and
+without `--yes`, `sessions::kill_question` — the panel's confirm for a session known only by its
+id — with a `hint:` to add `--yes`, exit 3. **All four are before anything is dialled**, and
+**`--yes` answers the question and never a refusal**, `exec`'s rule: no flag gets a kill past a
+read-only connection. The ladder was inline `if`s in `kill` until the S2-L6-01 finding, and with
+it no test held the order; `the_kill_gate_refuses_in_its_order_before_dialling` (`cli/sessions.md`)
+now does, a read-only connection without `--yes` included. `no_sessions_refusal` stays, but only
+`sessions` calls it. Only then `connect`, `read_sessions`, and `kill_refusal` against the live
+list and **whether `read_sessions` cut it** — an id the server no longer lists, or `--query` on a
+session running no statement, is exit 2. `kill` used to throw that flag away, so a live session
+past the first `activity::MAX_SESSIONS` was refused as "no session N" (S2-L1-03); now an id a cut
+list does not hold is let through to end, and an id the server does not have meets the server's
+own refusal inside `kill_session` — an error, so exit 4 rather than 2 — while `--query` on such an
+id is still exit 2, for the reason `cli/sessions.md` gives. **That check catches an id that has
+gone, not one the server has since handed to another connection**: the id is the caller's word,
+and nothing here can tell the two apart. The kill is `Db::kill_session(id, kind)` under
 `deadline::with_deadline` directly rather than `with_deadline_read`, because it is a write: a
 timeout — the deadline's, or `kill_session`'s own `CANCEL_TIMEOUT`, which arrives as a connect
 timeout — is **exit 5**, the kill may have landed, said with a pointer to `schemaic sessions`;
