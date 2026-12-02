@@ -10,7 +10,8 @@ invocation goes from the range to a triaged ledger without asking the user anyth
 "review before the release" once and reads the report.
 
 Two things it does not do, both deliberate: it **edits no source file** — a separate writer session
-picks up the ledger, builds a fix plan and implements it — and it **does not release**. The
+picks up the ledger, builds a fix plan and implements it; the one exception is an uncommitted
+`cargo update` for a RustSec advisory that has a fix (Phase 0, step 3) — and it **does not release**. The
 `release` skill owns the tag.
 
 `../codebase-review/reference.md` is the method spec: lenses (§1), the verification gate (§3), the
@@ -102,21 +103,50 @@ CI's passes a tree CI will reject, which is the one thing a pre-release gate exi
 
 1. `git status --short` empty. Reviewing a dirty tree reviews something that isn't shipping.
 2. `cargo fmt --all --check` → exit 0.
-3. `cargo clippy --workspace --all-targets --features schemaic-db/live-tests -- -D warnings` →
+3. `cargo deny check` → advisories / bans / licenses / sources ok. It also appears in Pass 0's
+   census, but a policy failure is a stop, not a fact. It runs **before** the build checks
+   because of the one repair below: whatever it changes in `Cargo.lock`, clippy, rustdoc and the
+   tests must then build.
+
+   **An advisory with a fix is repaired, not stopped on.** RustSec publishes against crates
+   nobody here touched, so a range that was green when its last commit landed fails this a week
+   later with no change of its own. For each `error[vulnerability]` (or `unmaintained`/`unsound`
+   error) whose report carries `Solution: Upgrade to >=X`, run `cargo update -p <crate>` — one
+   invocation naming every such crate — then re-run `cargo deny check`. Do it unattended; it is
+   the one edit the review makes. Rules:
+   - **Only `Cargo.lock` may change.** `git status --short` must then read exactly
+     ` M Cargo.lock`; check `git diff --stat` and that every version line moved is a crate named
+     in an advisory or a dependency `cargo update` pulled along with it (list them). A
+     `Cargo.toml` change, a version-requirement bump, or a lock change with nothing to do with an
+     advisory is not this repair — revert it with `git show HEAD:Cargo.lock > Cargo.lock` and
+     stop as below.
+   - **Hard stop instead** if the re-run still fails: no fix version, a fix outside the
+     manifest's semver range (needs a `Cargo.toml` change — a human decision), or a bans /
+     licenses / sources failure, which no update repairs.
+   - **Never commit it** (`AGENTS.md`: commits only on the user's ask). The review then reviews
+     `HEAD` + that lockfile; record both in the ledger header — the head SHA, and the advisory
+     IDs with each `old -> new` version — and save `git diff Cargo.lock` as
+     `<run-dir>/lockfile.diff`. Every later "`git status --short` empty" check in this skill
+     means "reads exactly ` M Cargo.lock`, and `git diff Cargo.lock` still matches
+     `lockfile.diff`" for such a run.
+   - **Lead the final report with it**: the lockfile change is uncommitted and the tag must not
+     go out until it is committed (`build(deps): …`, naming the advisories) — CI's `cargo deny`
+     fails the tagged tree otherwise.
+4. `cargo clippy --workspace --all-targets --features schemaic-db/live-tests -- -D warnings` →
    clean. The feature is CI's: without it clippy never builds the live tier, which CI lints.
-4. `$env:RUSTDOCFLAGS = '-D warnings'; cargo doc --workspace --no-deps --document-private-items`
+5. `$env:RUSTDOCFLAGS = '-D warnings'; cargo doc --workspace --no-deps --document-private-items`
    → clean. `--document-private-items` is CI's too: a private item's broken doc link fails CI
    and nothing narrower. The one gate no
    local habit runs, and a doc link pointing at a renamed item has failed a release push on exactly
    it. PowerShell form deliberately: a POSIX env-var prefix is a *parse error* here, whose exit code
    reads at a glance like a rustdoc warning while the right reaction to each is the opposite.
-5. `cargo deny check` → advisories / bans / licenses / sources ok. It also appears in Pass 0's
-   census, but a policy failure is a stop, not a fact.
 6. `cargo test --workspace` → green, no `#[ignore]`.
 7. Record `git rev-parse HEAD` and the base SHA at the top of the ledger.
 
-**A failure here is one of the run's few hard stops.** Report it and stop — don't fix it, and don't
-review past it. A red tree isn't shippable, so a review of it answers a question nobody asked.
+**A failure here is one of the run's few hard stops** — the advisory repair in step 3 being the
+one failure the run fixes and continues past. Otherwise report it and stop — don't fix it, and
+don't review past it. A red tree isn't shippable, so a review of it answers a question nobody
+asked.
 
 Two environment facts that have already cost a pass: on Windows, stop a running `schemaic.exe`
 before building; and the agent's `%APPDATA%` view is MSIX-redirected, so an app instance the agent
@@ -218,8 +248,10 @@ The loop from reference §7, with the checkpoints removed. Per iteration:
 3. Pick the first row that isn't `done`. Mark it `in progress`; snapshot the ledger to
    `.snapshots/findings-<pass-id>.md`.
 4. Dispatch the subagent (brief below). Wait.
-5. **Guards on return:** `git status --short` must be empty — the run directory is gitignored, so
-   anything there means the subagent edited source: revert it, record `attempt 2`, re-run the pass.
+5. **Guards on return:** `git status --short` must be empty — or, after Phase 0's advisory
+   repair, exactly ` M Cargo.lock` with `git diff Cargo.lock` still matching `lockfile.diff` — the
+   run directory is gitignored, so anything else there means the subagent edited source: revert
+   it, record `attempt 2`, re-run the pass.
    Then the §5 ledger checks against the snapshot.
 6. Close the row (counts by severity + what it didn't cover), append its findings to `index.md`,
    loop.
@@ -285,7 +317,8 @@ The periodic review's attended set is replaced, not dropped:
 | Triage checkpoints | One delegated final triage; an interim one only past ~60 open findings |
 | Critical escalation breaks the loop | Recorded, marked in the ledger, and **led with in the final report** — the run is one session, so stopping buys nothing that reporting doesn't. An introduced Critical additionally opens the triage verdict, since it is the one finding that holds the tag |
 
-**The only hard stops:** a Phase 0 ground failure; HEAD moving mid-run; a pass degrading twice; a
+**The only hard stops:** a Phase 0 ground failure (an advisory `cargo update` fixes is repaired,
+not stopped on — Phase 0 step 3); HEAD moving mid-run; a pass degrading twice; a
 ledger integrity failure that a snapshot restore doesn't fix. Everything else is recorded and the
 run continues.
 
@@ -385,7 +418,9 @@ Close by naming the two follow-ups the review deliberately doesn't do: a writer 
 ## Hard rules
 
 - **Edit no source file** — this session or any subagent. Findings only. Fixing is a separate
-  session's job and mixing them loses the ledger and the ranking.
+  session's job and mixing them loses the ledger and the ranking. The sole exception is Phase 0's
+  advisory repair: `Cargo.lock` only, by `cargo update -p`, never committed, and only in this
+  session — a subagent never runs it.
 - **Never mutate the ledger from a shell script** (reference §5); snapshot before every pass;
   append, never rewrite.
 - **The verification gate is not optional** (reference §3). This codebase is deliberately
