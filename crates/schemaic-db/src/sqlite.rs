@@ -11091,6 +11091,54 @@ mod rebuild_fk_tests {
         assert_eq!(rows, 0, "a cancelled plan left rows behind");
     }
 
+    /// **The same Stop on a current-thread runtime — the one `schemaic apply`
+    /// runs on**, where `run_ddl` takes its `spawn_blocking` arm rather than
+    /// `block_in_place`, and the interrupt handle leaves the blocking closure
+    /// over a oneshot to a watcher on this same thread. The test above is
+    /// multi-thread, so it takes the other arm and could not see this one
+    /// regress: a handle sent after the plan, or a watcher parked on it, would
+    /// let `apply --timeout` run a long statement to the end.
+    #[tokio::test]
+    async fn a_stopped_plan_interrupts_the_statement_on_a_current_thread_runtime() {
+        let (keeper, db) = shared_memory("ddl_interrupt_current_thread");
+        keeper.execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
+        let cancel = CancellationToken::new();
+        let stopper = {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                cancel.cancel();
+            })
+        };
+        let started = std::time::Instant::now();
+        let err = db
+            .run_ddl(
+                MAIN,
+                &["INSERT INTO t (n) WITH RECURSIVE c(i) AS \
+                   (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 50000000) \
+                   SELECT i FROM c"
+                    .to_string()],
+                cancel,
+            )
+            .await
+            .expect_err("a cancelled plan must not report success");
+        let took = started.elapsed();
+        let _ = stopper.await;
+
+        assert!(
+            took < std::time::Duration::from_secs(20),
+            "Stop did not reach the running statement — it took {took:?}"
+        );
+        assert!(
+            err.message().contains("cancelled"),
+            "the interrupt was reported as a failure: {err}"
+        );
+        let rows: i64 = keeper
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "a cancelled plan left rows behind");
+    }
+
     /// **The same cascade, on the path that has no `run_ddl` around it.** The
     /// preview's Copy and "Open in editor" hand the user this exact statement
     /// list to run in a query tab, whose connection enforces foreign keys and
