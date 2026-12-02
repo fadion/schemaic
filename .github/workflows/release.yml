@@ -521,8 +521,10 @@ jobs:
   #
   # Failing here does not retract anything - the GitHub Release is already
   # complete and every direct download works. It means the repositories still
-  # describe the previous version, which is repaired by running the Pages
-  # workflow again from the Actions tab.
+  # describe the previous version. Repair it with a fresh dispatch of the Pages
+  # workflow from the Actions tab (Run workflow, with publish ticked). Do not
+  # re-run this failed job: pages.yml's deploy step says why that cannot
+  # succeed.
   pages:
     name: Publish the Linux package repositories
     needs: release

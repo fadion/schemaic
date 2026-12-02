@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -281,7 +281,27 @@ jobs:
         with:
           path: site
 
+      # The deploy is tried twice, in this job. deploy-pages looks the artifact
+      # up through an API that can lag the upload: v0.41.0's deploy was told
+      # "Found 0 artifact(s)" one second after the upload above had finalized.
+      # Re-running the failed job is no repair. The re-run uploads a second
+      # artifact of the same name into the same workflow run, and deploy-pages
+      # refuses every later attempt with "Multiple artifacts named
+      # github-pages". So the retry waits and deploys again here, against the
+      # one artifact this job uploaded. If both attempts fail, the job fails.
+      # Repair it with a fresh `workflow_dispatch` (publish: true), never a
+      # re-run.
       - name: Deploy to Pages
         id: deploy
         if: github.event_name != 'workflow_dispatch' || inputs.publish
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+      - name: Wait for the artifact listing to catch up
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - name: Deploy to Pages (retry)
+        id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
