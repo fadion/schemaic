@@ -3698,6 +3698,7 @@ mod tests {
             false,
         );
         assert!(plain.whole && super::exit_cancellable(Some(&plain)));
+        assert_eq!(plain.runner, crate::DdlRunner::Whole);
         r.tsql.options = vec![O::NativeCompilation, O::SchemaBinding];
         let native = preview_of(
             7,
@@ -3707,6 +3708,7 @@ mod tests {
             false,
         );
         assert!(!native.whole);
+        assert_eq!(native.runner, crate::DdlRunner::Piecewise);
         assert!(!super::exit_cancellable(Some(&native)));
         assert_eq!(
             crate::widgets::exit_action(true, super::exit_cancellable(Some(&native))),
@@ -4300,6 +4302,8 @@ mod tests {
         assert_eq!(p.withheld, plan.unsupported());
         assert_eq!(p.dialect, SqlDialect::MySql);
         assert!(!p.read_only);
+        assert_eq!(p.runner, plan.runner());
+        assert_eq!(p.whole, plan.runs_whole());
         // A drop and a create, each line saying which object it is about.
         assert!(
             p.changes.iter().any(|c| c.starts_with("gone — ")),
@@ -4317,6 +4321,24 @@ mod tests {
             p.destructive
         );
         assert_eq!(p.risk_heading, "This can't be undone");
+    }
+
+    /// **A SQL Server comparison runs whole, and its Stop says so.** `runner`
+    /// and `whole` are two fields of the preview, each read off the plan; a
+    /// plan sent down the piecewise runner commits statement by statement
+    /// under a footer whose Stop promises the plan rolls back whole.
+    #[test]
+    fn a_sql_server_comparisons_runner_and_stop_agree_with_the_plan() {
+        let plan = schemaic_core::compare::SchemaComparison::of(
+            &one_table("gone", &["id"]),
+            &one_table("fresh", &["id"]),
+            SqlDialect::MsSql,
+        )
+        .plan(|_| true);
+        let p = preview_of_plan(7, "shop", "2 objects", &plan, false);
+        assert_eq!(plan.runner(), crate::DdlRunner::Whole);
+        assert_eq!(p.runner, crate::DdlRunner::Whole);
+        assert!(p.whole && super::exit_cancellable(Some(&p)));
     }
 
     /// **The two fields a `SchemaPlan` adds over a `ChangeSet`, exercised.**
