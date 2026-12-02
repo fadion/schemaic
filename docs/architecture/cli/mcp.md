@@ -855,9 +855,12 @@ holds the text to the steps both ways, so a renamed tool fails there rather than
 that sends the model to nothing.
 **What the client passed cannot become instructions.** The only text a prompt interpolates is the
 client's — the statement, a table's or database's name, the connection's — and each is held in
-its place: a name is kept to one line and JSON-quoted (`quoted`, over `inline_datum`), so no quote
-or newline inside it can end it early, and the statement sits in `fenced_as("sql", …)`, a fence
-its own content cannot close (`arguments_cannot_break_out_of_their_place`). What the call itself
+its place: a name in running prose is kept to one line and JSON-quoted (`quoted`, over
+`inline_datum`), and a name the model is told to pass as an argument (`pair`) is JSON-quoted
+exactly as given — its newlines and quotes escaped, its whitespace kept, since `order  lines` with
+the run collapsed is another table (`a_name_is_passed_on_exactly`) — so no quote or newline inside
+either can end it early; the statement sits in `fenced_as("sql", …)`, a fence its own content
+cannot close (`arguments_cannot_break_out_of_their_place`). What the call itself
 named is said once — "Pass `"connection": …` and `"database": …` to every call" — while the
 endpoint's default database is named in the text but not imposed
 (`the_connection_and_database_are_passed_on`).
