@@ -8,13 +8,22 @@ tools, all resolve their table through `describe_lookup`, and `schemaic search` 
 CLI, and two copies of a lookup drift — the one that learns to resolve `public.orders` is the one
 somebody fixed. Only the reading and the matching live here; how the answer is laid out — rows for
 a terminal (`cli/run.md`), prose for a model (`cli/mcp.md`) — stays with each front end.
-**`describe_lookup(db, database, table, timeout)` is `read_schema`, then `find_described`.**
+**`describe_lookup(db, database, table, timeout)` is `read_schema`, then `describe_in`** — the
+pure half, `find_described` over a catalogue already read, which a test can drive without a
+server.
 `read_schema` is `Db::fetch_schema` under `deadline::with_deadline` with a token of its own, so a
 read past its deadline is cancelled at the server rather than abandoned (`cli/deadline.md`); the
 timeout is the caller's — the server's `QUERY_TIMEOUT`, the CLI's `--timeout`. The answer is a
 `Described`, which keeps the whole `DbSchema` beside the table's position, because whether a name
 needs its namespace spelled out (`needs_qualifier`: more than one schema present, the schema
 tree's rule for growing a namespace level) is a question about the database, not the one table.
+**`Described::columns_sql(dialect, database)` is the column read for the table it found** —
+`catalog::describe_found_sql` over that table's own namespace and name (`cli/catalog.md`) —
+which is what `describe --ddl` prints as its rows. Reading them by the typed name instead let the
+server resolve it a second time by its own rules: with `app.orders` and `public.orders`, a bare
+`orders` is `public.orders` here and could be `app.orders` to `to_regclass`, and the command
+printed one table's columns over the other's `CREATE`
+(`the_column_read_names_the_table_the_catalogue_found`).
 The failure is `Lookup::{NotFound, Failed, TimedOut}`, and each front end words it: `mcp.rs`'s
 `lookup_table` in the sentences `describe_table` and `sample_rows` always used, `run.rs`'s
 `lookup_table` as a `warn` and exit 2 for a name that is not there and exit 4 for the other two

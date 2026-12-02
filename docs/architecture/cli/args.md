@@ -241,13 +241,14 @@ none, and passing one is a parse error — it names one table, so there is nothi
 `describe_takes_one_table_and_a_target`). Both default `--timeout` to `DEFAULT_TIMEOUT_SECS`.
 `describe --ddl` adds the `CREATE` statement, the indexes and the foreign keys
 (`describe_takes_ddl_and_leaves_it_off_by_default`); its help says the table is then named as
-`tables` lists it, since that half resolves the name against the catalogue rather than in SQL, and
+`tables` lists it, since with the flag the whole answer — columns included — resolves the name
+against the catalogue rather than in SQL (`cli/run.md`), and
 that csv cannot hold it — a refusal `run.rs` makes, not clap.
 **`sample <table>` and `search <text>` are the MCP `sample_rows` and `search_objects` on the
 command line** (`cli/inspect.md`), each with a whole `Target`, `OutputArgs` and `--timeout` at
 `DEFAULT_TIMEOUT_SECS`. `sample`'s `--limit` defaults to `SAMPLE_LIMIT`, 10, the tool's default —
-the same figure written twice, since `mcp.rs`'s `SAMPLE_ROWS_DEFAULT` is a literal of its own
-rather than defined from it as `PERF_ROWS` is from `PERF_LIMIT` — and has no ceiling, where the
+one figure, since `mcp.rs`'s `SAMPLE_ROWS_DEFAULT` is defined from it as `PERF_ROWS` is from
+`PERF_LIMIT` — and has no ceiling, where the
 tool refuses past 50 (`sample_takes_a_table_and_a_limit_of_ten`). `search`'s `--limit` is
 `query`'s `DEFAULT_LIMIT`, 200 (`search_takes_the_text_and_the_query_limit`). Both refuse `0` and
 a missing positional at parse time.

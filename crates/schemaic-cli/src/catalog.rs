@@ -135,8 +135,51 @@ pub const DESCRIBE_COLUMNS: [&str; 5] = ["column", "type", "nullable", "default"
 /// no columns at all (PostgreSQL allows `CREATE TABLE t ()`) reads the same,
 /// and is rare enough to take the wrong message.
 pub fn describe_sql(dialect: SqlDialect, database: Option<&str>, table: &str) -> Option<String> {
+    relation_sql(dialect, database, Relation::Typed(table))
+}
+
+/// [`describe_sql`] for a table a catalogue read already found: its own
+/// namespace and name, read as exactly that relation rather than resolved
+/// again by the server's rules. `describe --ddl` takes its columns from here,
+/// so the rows and the CREATE statement under them are one table's.
+pub fn describe_found_sql(
+    dialect: SqlDialect,
+    database: Option<&str>,
+    schema: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    relation_sql(dialect, database, Relation::Found { schema, name })
+}
+
+/// How the table [`relation_sql`] reads was named.
+#[derive(Clone, Copy)]
+enum Relation<'a> {
+    /// As the user typed it, resolved the way the server resolves a name.
+    Typed(&'a str),
+    /// As a catalogue read found it: matched exactly.
+    Found {
+        schema: Option<&'a str>,
+        name: &'a str,
+    },
+}
+
+fn relation_sql(dialect: SqlDialect, database: Option<&str>, rel: Relation) -> Option<String> {
     let q = |n: &str| ident_sql(n, dialect);
     let lit = |s: &str| sql_literal(&Value::Str(s.to_string()), dialect);
+    // What `to_regclass`/`OBJECT_ID` are handed: the typed text as it is, or
+    // the found relation as quoted identifiers, which they read exactly.
+    let server_name = |rel: Relation| match rel {
+        Relation::Typed(t) => lit(t),
+        Relation::Found { schema, name } => lit(&match schema {
+            Some(s) => format!("{}.{}", q(s), q(name)),
+            None => q(name),
+        }),
+    };
+    // MySQL and SQLite compare the bare name: the schema is the database.
+    let bare = match rel {
+        Relation::Typed(t) => t,
+        Relation::Found { name, .. } => name,
+    };
     let [column, ty, nullable, default, key] = DESCRIBE_COLUMNS.map(q);
     Some(match dialect {
         SqlDialect::MySql => {
@@ -150,7 +193,7 @@ pub fn describe_sql(dialect: SqlDialect, database: Option<&str>, table: &str) ->
                  FROM information_schema.COLUMNS \
                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = {table} \
                  ORDER BY ORDINAL_POSITION",
-                table = lit(table),
+                table = lit(bare),
             )
         }
         // `to_regclass` reads the name the way the server reads one: through
@@ -181,7 +224,7 @@ pub fn describe_sql(dialect: SqlDialect, database: Option<&str>, table: &str) ->
                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
                  AND a.attnum > 0 AND NOT a.attisdropped \
                  ORDER BY a.attnum",
-                table = lit(table),
+                table = server_name(rel),
             )
         }
         // `pragma_table_xinfo` as a table-valued function, so it can be a
@@ -197,7 +240,7 @@ pub fn describe_sql(dialect: SqlDialect, database: Option<&str>, table: &str) ->
              dflt_value AS {default}, \
              CASE WHEN pk > 0 THEN 'PRI' ELSE '' END AS {key} \
              FROM pragma_table_xinfo({table}, 'main') WHERE hidden <> 1 ORDER BY cid",
-            table = lit(table),
+            table = lit(bare),
         ),
         // `OBJECT_ID` reads the name as the server reads one — through the
         // login's default schema when bare, `schema.table` when qualified —
@@ -241,7 +284,7 @@ pub fn describe_sql(dialect: SqlDialect, database: Option<&str>, table: &str) ->
                  JOIN sys.objects o ON o.object_id = c.object_id \
                  WHERE c.object_id = OBJECT_ID({table}) AND o.type IN ('U', 'V') \
                  ORDER BY c.column_id",
-                table = lit(table),
+                table = server_name(rel),
             )
         }
         // `duckdb_columns()` over the file's catalog. DuckDB matches a name
@@ -249,9 +292,15 @@ pub fn describe_sql(dialect: SqlDialect, database: Option<&str>, table: &str) ->
         // a schema, and a bare name is the session's current one. `PRI` and
         // `UNI` from `duckdb_constraints()`, as on PostgreSQL.
         SqlDialect::DuckDb => {
-            let (schema, name) = match table.split_once('.') {
-                Some((s, t)) => (lit(s), lit(t)),
-                None => ("current_schema()".to_string(), lit(table)),
+            let (schema, name) = match rel {
+                Relation::Typed(table) => match table.split_once('.') {
+                    Some((s, t)) => (lit(s), lit(t)),
+                    None => ("current_schema()".to_string(), lit(table)),
+                },
+                Relation::Found { schema, name } => (
+                    schema.map_or_else(|| "current_schema()".to_string(), lit),
+                    lit(name),
+                ),
             };
             format!(
                 "SELECT c.column_name AS {column}, c.data_type AS {ty}, \
@@ -327,6 +376,53 @@ mod tests {
             assert!(sql.contains("'o''; DROP TABLE x; --'"), "{d:?}: {sql}");
             assert_eq!(crate::query::gate(&sql, d), Ok(sql.as_str()), "{d:?}");
         }
+    }
+
+    /// **A table the catalogue found is read as exactly that table** — its
+    /// namespace and name quoted as identifiers inside the literal, so neither
+    /// the search path, the login's default schema nor case folding can pick
+    /// another one. `describe --ddl` printed `app.orders`' columns over
+    /// `public.orders`' CREATE statement when the two resolvers disagreed.
+    #[test]
+    fn a_found_table_is_read_by_its_own_namespace_and_name() {
+        let pg = describe_found_sql(SqlDialect::Postgres, Some("shop"), Some("public"), "orders")
+            .unwrap();
+        assert!(pg.contains("to_regclass('\"public\".\"orders\"')"), "{pg}");
+        let pg =
+            describe_found_sql(SqlDialect::Postgres, Some("shop"), Some("app"), "Or'ders").unwrap();
+        assert!(pg.contains("to_regclass('\"app\".\"Or''ders\"')"), "{pg}");
+        let ms =
+            describe_found_sql(SqlDialect::MsSql, Some("shop"), Some("dbo"), "orders").unwrap();
+        assert!(ms.contains("OBJECT_ID(N'[dbo].[orders]')"), "{ms}");
+        let my = describe_found_sql(SqlDialect::MySql, Some("shop"), None, "Orders").unwrap();
+        assert!(my.contains("TABLE_NAME = 'Orders'"), "{my}");
+        for d in ALL {
+            let sql =
+                describe_found_sql(d, Some("app"), Some("s"), "o'; DROP TABLE x; --").unwrap();
+            assert_eq!(crate::query::gate(&sql, d), Ok(sql.as_str()), "{d:?}");
+        }
+    }
+
+    /// A found name holding a dot is one name, not a namespace and a name —
+    /// what the typed form's split would make of it — on the linked engine.
+    #[test]
+    fn a_found_duckdb_table_with_a_dot_in_its_name_is_that_table() {
+        let setup = [
+            "CREATE SCHEMA a",
+            "CREATE TABLE a.b (wrong INTEGER)",
+            "CREATE TABLE main.\"a.b\" (right_one INTEGER)",
+        ];
+        let typed = duckdb_rows(
+            &setup,
+            &describe_sql(SqlDialect::DuckDb, None, "a.b").unwrap(),
+        );
+        assert_eq!(typed[0][0], "wrong");
+        let found = duckdb_rows(
+            &setup,
+            &describe_found_sql(SqlDialect::DuckDb, None, Some("main"), "a.b").unwrap(),
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0][0], "right_one");
     }
 
     /// Every engine answers under one set of names, quoted, since `default`,

@@ -49,6 +49,21 @@ impl Described {
     pub fn qualify(&self) -> bool {
         needs_qualifier(&self.schema)
     }
+
+    /// The column read for **this** table — the one the catalogue found, by
+    /// its own namespace and name ([`crate::catalog::describe_found_sql`]) —
+    /// so `describe --ddl`'s rows and its CREATE statement cannot be two
+    /// tables' when the server would resolve the typed name to another one.
+    pub fn columns_sql(&self, dialect: SqlDialect, database: Option<&str>) -> Option<String> {
+        let t = self.table();
+        crate::catalog::describe_found_sql(dialect, database, t.schema.as_deref(), &t.name)
+    }
+}
+
+/// Resolve `table` in a catalogue already read ([`find_described`]). Pure.
+pub fn describe_in(schema: DbSchema, table: &str) -> Result<Described, Lookup> {
+    let index = find_index(&schema, table).ok_or(Lookup::NotFound)?;
+    Ok(Described { schema, index })
 }
 
 /// Read `database`'s catalogue under `timeout`, cancelled at the server when it
@@ -73,9 +88,7 @@ pub async fn describe_lookup(
     table: &str,
     timeout: Duration,
 ) -> Result<Described, Lookup> {
-    let schema = read_schema(db, database, timeout).await?;
-    let index = find_index(&schema, table).ok_or(Lookup::NotFound)?;
-    Ok(Described { schema, index })
+    describe_in(read_schema(db, database, timeout).await?, table)
 }
 
 /// [`find_described`]'s answer as a position in `schema.tables`.
@@ -524,6 +537,36 @@ mod tests {
             .flat_map(|d| d.hits.as_ref().map(|h| h.as_slice()).unwrap_or(&[]))
             .map(|h| (h.tier, h.kind, h.name.clone()))
             .collect()
+    }
+
+    /// **`describe --ddl` reads the columns of the table it prints the DDL
+    /// of.** With `app.orders` and `public.orders` both there, a bare
+    /// `orders` resolves to `public.orders` in the catalogue — and the column
+    /// read names that one exactly, where `to_regclass('orders')` could take
+    /// `app.orders` off the search path.
+    #[test]
+    fn the_column_read_names_the_table_the_catalogue_found() {
+        let in_schema = |s: &str| TableInfo {
+            schema: Some(s.to_string()),
+            ..table("orders", &["id"])
+        };
+        let schema = DbSchema {
+            tables: vec![in_schema("app"), in_schema("public")],
+            ..Default::default()
+        };
+        let found = describe_in(schema, "orders").unwrap();
+        assert_eq!(found.table().schema.as_deref(), Some("public"));
+        let sql = found
+            .columns_sql(SqlDialect::Postgres, Some("shop"))
+            .unwrap();
+        assert!(
+            sql.contains("to_regclass('\"public\".\"orders\"')"),
+            "{sql}"
+        );
+        assert!(matches!(
+            describe_in(DbSchema::default(), "orders"),
+            Err(Lookup::NotFound)
+        ));
     }
 
     /// Names, then columns, then bodies — and a body is found where no name

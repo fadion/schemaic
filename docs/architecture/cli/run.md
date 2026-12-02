@@ -246,15 +246,27 @@ view named 'x' in <db>", exit 2** — the command named something that is not th
 connection that is not there is.
 **`describe --ddl`, `sample` and `search` read through `inspect.rs`, the lookup and the search the
 MCP tools make** (`cli/inspect.md`). `describe --ddl` refuses `--format csv` first, before a
-connection is selected — a `CREATE` statement has no place in a CSV — then runs `describe` as
-above and, with the column rows in hand, resolves the table again through this file's
-`lookup_table`: `select_conn`, `perf_database` (no database is its `warn`, the `Refused` hint and
-exit 2), `connect`, then `inspect::describe_lookup` under `--timeout`. **The two halves name the
-table differently**: the rows come from `catalog.rs`'s SQL, which reads the name as a query would,
-and the DDL from the catalogue through `find_described`, which wants it as `tables` lists it — the
-flag's help says so. And it dials twice, `run_catalog`'s handle and tunnel being dropped when it
-returns. A name the catalogue does not have is exit 2 with a `hint:` to name it as `tables` lists
-it; a read that failed or ran out of time is `schema_read_failed`'s line and exit 4.
+connection is selected — a `CREATE` statement has no place in a CSV — then hands over to
+`describe_with_ddl`, which **resolves the table once, in the catalogue, and reads both halves off
+that one table**. It used to resolve the name twice: the rows through `run_catalog` and
+`catalog::describe_sql`, which reads the name as a query would (`to_regclass` through the search
+path, `OBJECT_ID` through the login's default schema), and the DDL through `find_described`,
+whose bare name prefers `public` — so with `app.orders` and `public.orders` on PostgreSQL and
+`app` first on the path, `describe orders --ddl` printed `app`'s columns over `public`'s `CREATE`
+(finding S2-L1-01). Now this file's `lookup_table` comes first — `select_conn`, `perf_database`
+(no database is its `warn`, the `Refused` hint and exit 2), `connect`, then
+`inspect::describe_lookup` under `--timeout` — so a name the catalogue does not have is exit 2
+with a `hint:` to name it as `tables` lists it before any column is read, and a read that failed
+or ran out of time is `schema_read_failed`'s line and exit 4. The columns are then
+`Described::columns_sql`, `catalog::describe_found_sql` over the found table's own namespace and
+name (`cli/catalog.md`), asked of `query::gate` and read with `query::read_only_query` on the
+handle the lookup opened — one dial, where the old flow dialled twice. As with `sample` below,
+the gate is asked after the connect, since the statement cannot be built until the table is
+found. **So with `--ddl` the whole answer follows the catalogue's resolution** — name it as
+`tables` lists it, as the flag's help says — **and plain `describe` the server's**, unchanged; the
+two can answer a bare name with different tables, which is the price of keeping plain `describe`
+meaning what the name would mean in a query (`the_column_read_names_the_table_the_catalogue_found`
+in `inspect.rs`).
 `describe_ddl_exit` prints table and vertical as the rows and then `inspect::ddl_text` after a
 blank line, and json and jsonl as one object, `inspect::ddl_json`, pretty or on one line.
 **`sample <table>` is the MCP `sample_rows` read on `query`'s path.** `lookup_table` hands back a

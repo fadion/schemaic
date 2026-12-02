@@ -2646,6 +2646,9 @@ async fn describe(
         );
         return Exit::Usage;
     }
+    if ddl {
+        return describe_with_ddl(conns, target, table, out, timeout).await;
+    }
     let sql = |d, db: Option<&str>| catalog::describe_sql(d, db, table);
     let rs = match run_catalog(conns, target, "describe", sql, DESCRIBE_CAP, timeout).await {
         Ok(rs) => rs,
@@ -2660,12 +2663,50 @@ async fn describe(
         warn(&format!("no table or view named '{table}'{place}"));
         return Exit::Usage;
     }
-    if !ddl {
-        return emit_rows(&rs, out).err().unwrap_or(Exit::Ok);
-    }
+    emit_rows(&rs, out).err().unwrap_or(Exit::Ok)
+}
+
+/// `describe --ddl`: the table resolved **once**, in the catalogue
+/// ([`lookup_table`]), and both halves read off that one table — the columns by
+/// its own namespace and name ([`crate::inspect::Described::columns_sql`]), on
+/// the handle the lookup opened. Resolving the typed name twice, once by the
+/// server's rules and once by the catalogue's, printed one table's columns over
+/// another's CREATE statement when the two disagreed.
+async fn describe_with_ddl(
+    conns: &[Connection],
+    target: &Target,
+    table: &str,
+    out: Output,
+    timeout: Duration,
+) -> Exit {
     let found = match lookup_table(conns, target, table, "describe --ddl", timeout).await {
         Ok(v) => v,
         Err(exit) => return exit,
+    };
+    let Some(sql) = found
+        .described
+        .columns_sql(found.dialect, Some(&found.database))
+    else {
+        warn("`describe --ddl` needs a database to look in");
+        return Exit::Usage;
+    };
+    if let Err(e) = query::gate(&sql, found.dialect) {
+        warn(&e.message());
+        return exit_for_no_rows(&e);
+    }
+    let read = query::read_only_query(
+        &found.db,
+        Some(&found.database),
+        &sql,
+        DESCRIBE_CAP,
+        timeout,
+    );
+    let rs = match read.await {
+        Ok(rs) => rs,
+        Err(e) => {
+            warn(&e.message());
+            return exit_for_no_rows(&e);
+        }
     };
     let parts = crate::inspect::table_ddl(
         found.described.table(),

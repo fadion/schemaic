@@ -1,8 +1,8 @@
 # `cli/catalog.rs`
 
-`cli/catalog.rs` — the canned SQL behind `schemaic tables` and `schemaic describe <table>`: two
-pure builders, `tables_sql(dialect, database)` and `describe_sql(dialect, database, table)`, and
-`DESCRIBE_COLUMNS`. **Text run through `query::read_only_query`, not a `Db` method of its
+`cli/catalog.rs` — the canned SQL behind `schemaic tables` and `schemaic describe <table>`: pure
+builders, `tables_sql(dialect, database)`, `describe_sql(dialect, database, table)` and
+`describe_found_sql(dialect, database, schema, name)`, and `DESCRIBE_COLUMNS`. **Text run through `query::read_only_query`, not a `Db` method of its
 own**, because what they print is rows like any query's — so the gate, the read-only session,
 the deadline and the cap are the one headless read path's, and `--format` means what it means
 everywhere. Only the SQL is per dialect, because the question is: PostgreSQL and SQLite have no
@@ -76,3 +76,19 @@ PostgreSQL `chinook` and a scratch schema — a mixed-case quoted name, a view, 
 view, a partitioned table whose partition stayed hidden, and an injection-shaped name that came
 back a plain miss — and SQLite through a throwaway `APPDATA` profile. The type mapping was
 verified live on MariaDB 10.11 and the relkind and partial-index filters on PostgreSQL 16.
+**`describe_found_sql` is the same read for a table a catalogue read already found**, and
+`describe --ddl` takes its columns from it (`inspect::Described::columns_sql`, `cli/run.md`).
+Both builders are one private `relation_sql` over a private `Relation`: `Typed(text)`, resolved
+as the server resolves a name, or `Found { schema, name }`, matched exactly. `describe --ddl`
+used to read its rows by the typed name while its `CREATE` came from the catalogue's match, and
+with `app.orders` and `public.orders` on PostgreSQL the two could be different tables
+(S2-L1-01). For a found table PostgreSQL and SQL Server are handed the namespace and name quoted
+as identifiers *inside* the literal — `to_regclass('"public"."orders"')`,
+`OBJECT_ID(N'[dbo].[orders]')` — so neither the search path, the login's default schema nor case
+folding can pick another one; it is still one literal, a quote in it doubled, and it still
+passes the gate (`a_found_table_is_read_by_its_own_namespace_and_name`). MySQL and SQLite compare
+the bare name, the schema being the database. DuckDB compares the found schema (in any case, as
+the typed read does) rather than splitting the typed text on its first `.`, so a table named
+`"a.b"` in `main` is that table and not `b` in schema `a` — what the typed form still makes of
+it — which a test runs on the linked engine
+(`a_found_duckdb_table_with_a_dot_in_its_name_is_that_table`).
