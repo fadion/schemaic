@@ -139,8 +139,11 @@ offer them.
   connection out (`schemaic:///databases`) for the first one served.
 - *They never hold rows.* A table's resource is `describe_table` without its sample rows; rows
   stay behind `sample_rows` and **Let it read data**.
-- *They follow the same settings as the tools.* Databases you've hidden in the schema tree are left
-  out of the list, and every read is recorded in the [agent log](#the-agent-log).
+- *They cover every database.* The list holds every database `schemaic databases` lists for the
+  connection. Hiding one in the schema tree doesn't hide it here, `-d` only picks the default, and
+  **AI data access** limits rows, not the catalogue. To keep a database from the agent, connect as
+  an account that can't see it.
+- *Every read is recorded* in the [agent log](#the-agent-log).
 
 The list covers every table in every database, so on a large server the client fetches it a page
 at a time.

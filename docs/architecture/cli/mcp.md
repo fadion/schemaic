@@ -30,7 +30,7 @@ answers them — `serve_on` serves the five methods only when **every** endpoint
 `Host::Standalone`, as every one `serve_many`'s only caller builds is. Neither declares `subscribe` or
 `listChanged`: nothing here notices a schema change. **Resources and prompts do not go through
 `tools/call`, so neither is a way round a tool's gate**: each restates the tools' gates through
-the tools' own functions — the levels through `refusal_needing` (below), the hidden databases
+the tools' own functions — the levels through `refusal_needing` (below), the database list
 through `listed_databases`, the agent log through `record` — and a resource is read by the
 function its tool calls (`resources_and_prompts_are_standalone_only` pins both declarations and
 the panel's five `-32601`s).
@@ -772,7 +772,8 @@ since a resource that needed less than its tool would be a way round the tool's 
 allow-list reason the server's entry gives (`no_resource_is_offered_in_the_panel`).
 **Read by the tool's function, on the same handle.** `serve` calls `list_databases`, `list_schema`
 and `describe_table` themselves on the endpoint's sealed `Db`, so nothing here runs SQL a tool
-couldn't, and the hidden set and the deadlines come with them. **The table's resource is
+couldn't, and the endpoint's hidden set (empty on this host, below) and the deadlines come with
+them. **The table's resource is
 `describe_table` with `samples` off whatever the level** — the resource holds no rows, and
 `sample_rows` stays a tool behind the row level. The flag `serve` passes is the kind's own
 `reads_row_data`, not a literal, so the declared pair and the read cannot disagree: turning a
@@ -801,8 +802,12 @@ listed database a schema entry and its tables — a page holding at most `PAGE` 
 reading at most `TABLE_LISTS_PER_PAGE` (10) table lists, ending at a database's edge once it has
 read that many, so a server of many small databases answers each page in bounded time rather than
 being walked whole for its first hundred entries (`a_page_reads_a_bounded_number_of_table_lists`,
-`a_big_catalogue_comes_in_pages_that_add_up_to_it`). The databases are `listed_databases`' — the
-hidden ones left out, the default kept — and the tables `fetch_table_list`'s, a partition listed
+`a_big_catalogue_comes_in_pages_that_add_up_to_it`). The databases are `listed_databases`', and
+**that filters nothing here**: resources are served only under `schemaic mcp`, whose
+`Endpoint::standalone` leaves `hidden` empty, so the listing is the whole server's, as
+`schemaic databases` lists it — `-d` names the default and leaves the others in, and only the
+connection's levels (*Schema context: None*, below) take anything out. The SCHEMA eye is no
+boundary for a resource; it never reaches this host. The tables are `fetch_table_list`'s, a partition listed
 under its parent left out, each named by `table_label` with `needs_qualifier` as `list_schema`'s
 overview names them, which are the names `describe_table` resolves. **A failure passes one
 connection or database over rather than failing the page**: a connection whose databases cannot
