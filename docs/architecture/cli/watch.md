@@ -6,9 +6,28 @@ hands it the whole runner as a closure (`cli/run.md`) — only how each tick rea
 often, and how the loop ends.
 **How a tick is laid out depends on where stdout goes**, which `draw_for(format, terminal)`
 decides, pure. `table` and `vertical` are for a person, so on a terminal each tick is
-`Draw::Redraw`: `CLEAR` — ANSI `\x1b[H\x1b[2J`, cursor home and screen cleared, which the
-constant's doc says Windows' console has read since Windows 10 — written with `print!` before
-every tick, the first included. Redirected, the same formats have no screen to clear and are
+`Draw::Redraw`: `CLEAR` — ANSI `\x1b[H\x1b[2J`, cursor home and screen cleared — written before
+every tick, the first included. **A Windows console reads it only for a process that asks.** The
+constant's doc used to say Windows' console had read it since Windows 10, which is true of Windows
+Terminal and not of the classic console host (Windows 10's default), which interprets VT
+sequences only once the process has set `ENABLE_VIRTUAL_TERMINAL_PROCESSING` — and otherwise
+printed `←[H←[2J` while the ticks piled up. So `watch` first passes the draw through
+`usable(draw, enable_escapes)`, pure: a redraw stays a redraw only if the closure says the escapes
+will be read, and the closure is asked only for a redraw — an append touches no console mode
+(`a_redraw_falls_back_to_appending_where_escapes_cannot_be_read`, whose append arm panics if
+asked). `enable_escapes` on Windows is `GetStdHandle` → `GetConsoleMode` → `SetConsoleMode` with
+the flag added, `true` if it was already on or the set took, `false` when stdout is no console or
+either call fails — the ticks then appended rather than garbled; elsewhere it is `true`. It is
+`schemaic-cli`'s one `unsafe` block outside a test, and the reason for its one platform dependency (`windows-sys`
+0.61, `Win32_System_Console`, `cfg(windows)` — `cli/overview.md`). **The clear is flushed before
+the tick runs**, which is why the loop is `watch_on(out, every, draw, tick)` behind the thin
+`watch`, writing to any `io::Write`: it was `print!("{CLEAR}")`, and stdout is line-buffered while
+`CLEAR` carries no newline, so it sat in the buffer. A failing tick writes only to stderr, and the
+flush at exit then put the clear on the screen *after* the reason, wiping it — `statements --watch`
+with the statistics source off was a blank screen and exit 2. A write or flush error on the clear
+is ignored, not a reason to stop: the tick's own write meets the same and says so
+(`the_clear_is_flushed_before_a_tick_can_speak`, against a writer that tells flushed bytes from
+buffered ones; `appending_writes_no_clear`). Redirected, the same formats have no screen to clear and are
 `Draw::Append`, one tick after another; `jsonl` and `csv` always append, one block per tick, so
 the output can be piped and read as it comes. **`json` is refused**, with the sentence pointing at
 `jsonl`: a second array after the first is no longer one JSON document, and `jsonl` is the stream

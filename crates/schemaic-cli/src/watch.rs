@@ -40,9 +40,51 @@ pub fn draw_for(format: Format, terminal: bool) -> Result<Draw, String> {
 }
 
 /// The terminal sequence that clears the screen and puts the cursor home —
-/// what `Draw::Redraw` writes before a tick. ANSI; Windows' console has read it
-/// since Windows 10.
+/// what `Draw::Redraw` writes before a tick. ANSI: a Windows console reads it
+/// only once the process has turned virtual-terminal processing on, which
+/// [`watch`] asks for first ([`enable_escapes`]).
 pub const CLEAR: &str = "\x1b[H\x1b[2J";
+
+/// `draw` as it can be done here: a redraw only where `escapes` — asked once,
+/// and only for a redraw — says the terminal will read [`CLEAR`] as a clear
+/// rather than print it, else the ticks appended. Pure.
+pub fn usable(draw: Draw, escapes: impl FnOnce() -> bool) -> Draw {
+    match draw {
+        Draw::Redraw if escapes() => Draw::Redraw,
+        _ => Draw::Append,
+    }
+}
+
+/// Turn on virtual-terminal processing for stdout's console, so it reads
+/// [`CLEAR`]. Windows Terminal has it on already; the classic console host
+/// (Windows 10's default) has it only for a process that asks, and printed the
+/// escapes as `←[H←[2J` while the ticks piled up. `false` when stdout is no
+/// console or the mode cannot be set.
+#[cfg(windows)]
+pub fn enable_escapes() -> bool {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE,
+        SetConsoleMode,
+    };
+    // SAFETY: plain Win32 calls on this process's own standard handle; `mode`
+    // is a local the call writes, and an invalid or non-console handle makes
+    // the calls fail, which is answered `false`.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut mode = 0;
+        if GetConsoleMode(out, &mut mode) == 0 {
+            return false;
+        }
+        mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+            || SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+    }
+}
+
+/// Every other terminal reads ANSI as it stands.
+#[cfg(not(windows))]
+pub fn enable_escapes() -> bool {
+    true
+}
 
 /// Run `tick` every `every` until Ctrl+C or a tick that does not exit 0.
 ///
@@ -50,8 +92,26 @@ pub const CLEAR: &str = "\x1b[H\x1b[2J";
 /// a slow read never overlaps the one after it. Ctrl+C during a tick drops
 /// it — every read watched is a catalogue or statistics read, with nothing of
 /// the user's to cancel at the server.
-pub async fn watch<F, Fut>(every: Duration, draw: Draw, mut tick: F) -> crate::run::Exit
+pub async fn watch<F, Fut>(every: Duration, draw: Draw, tick: F) -> crate::run::Exit
 where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = crate::run::Exit>,
+{
+    let draw = usable(draw, enable_escapes);
+    watch_on(&mut std::io::stdout(), every, draw, tick).await
+}
+
+/// [`watch`], writing the clear to `out`. **The clear is flushed before the
+/// tick runs**: a failing tick writes only to stderr, and a clear still in
+/// stdout's buffer was flushed at exit — after the reason, wiping it.
+async fn watch_on<W, F, Fut>(
+    out: &mut W,
+    every: Duration,
+    draw: Draw,
+    mut tick: F,
+) -> crate::run::Exit
+where
+    W: std::io::Write,
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = crate::run::Exit>,
 {
@@ -59,7 +119,9 @@ where
     tokio::pin!(ctrl_c);
     loop {
         if draw == Draw::Redraw {
-            print!("{CLEAR}");
+            // A screen that cannot be written to is no reason to stop the
+            // watch: the tick's own write will meet the same and say so.
+            let _ = out.write_all(CLEAR.as_bytes()).and_then(|()| out.flush());
         }
         let exit = tokio::select! {
             e = tick() => e,
@@ -104,6 +166,90 @@ mod tests {
         .await;
         assert_eq!(exit, crate::run::Exit::Failed);
         assert_eq!(runs, 1);
+    }
+
+    /// A writer that tells what was flushed from what is still buffered.
+    #[derive(Default)]
+    struct Screen {
+        buffered: Vec<u8>,
+        flushed: Vec<u8>,
+    }
+
+    impl std::io::Write for Screen {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.buffered.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushed.append(&mut self.buffered);
+            Ok(())
+        }
+    }
+
+    /// **The clear is on the screen before the tick runs.** Written unflushed,
+    /// it sat in stdout's buffer while a failing tick explained itself on
+    /// stderr, and the flush at exit then wiped the explanation — a blank
+    /// screen and exit 2 for `statements --watch` with the source off.
+    #[tokio::test(start_paused = true)]
+    async fn the_clear_is_flushed_before_a_tick_can_speak() {
+        let screen = std::rc::Rc::new(std::cell::RefCell::new(Screen::default()));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut out = SharedScreen(screen.clone());
+        let exit = watch_on(&mut out, Duration::from_secs(1), Draw::Redraw, || {
+            let s = screen.borrow();
+            seen.borrow_mut()
+                .push((s.flushed.clone(), s.buffered.clone()));
+            async { crate::run::Exit::Usage }
+        })
+        .await;
+        assert_eq!(exit, crate::run::Exit::Usage);
+        assert_eq!(
+            *seen.borrow(),
+            vec![(CLEAR.as_bytes().to_vec(), Vec::new())],
+            "the clear has to be flushed, nothing left behind to land after stderr"
+        );
+        let s = screen.borrow();
+        assert!(s.buffered.is_empty());
+    }
+
+    /// Appending writes no clear at all.
+    #[tokio::test(start_paused = true)]
+    async fn appending_writes_no_clear() {
+        let screen = std::rc::Rc::new(std::cell::RefCell::new(Screen::default()));
+        let mut out = SharedScreen(screen.clone());
+        watch_on(&mut out, Duration::from_secs(1), Draw::Append, || async {
+            crate::run::Exit::Failed
+        })
+        .await;
+        let s = screen.borrow();
+        assert!(s.flushed.is_empty() && s.buffered.is_empty());
+    }
+
+    struct SharedScreen(std::rc::Rc<std::cell::RefCell<Screen>>);
+
+    impl std::io::Write for SharedScreen {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.borrow_mut().flush()
+        }
+    }
+
+    /// **A redraw needs a terminal that reads the escapes.** A legacy Windows
+    /// console prints `←[H←[2J` and piles the ticks up unless the process
+    /// turns virtual-terminal processing on; where that cannot be done, the
+    /// ticks are appended instead of garbled.
+    #[test]
+    fn a_redraw_falls_back_to_appending_where_escapes_cannot_be_read() {
+        assert_eq!(usable(Draw::Redraw, || true), Draw::Redraw);
+        assert_eq!(usable(Draw::Redraw, || false), Draw::Append);
+        assert_eq!(
+            usable(Draw::Append, || panic!(
+                "an append asks nothing of the console"
+            )),
+            Draw::Append
+        );
     }
 
     /// Ticks repeat at the interval while they succeed.
