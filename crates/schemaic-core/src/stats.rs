@@ -472,7 +472,7 @@ impl TableStats {
             self.free_bytes.unwrap_or(0) as f64,
         );
         let sum = d + i + f;
-        (sum > 0.0).then(|| (d / sum, i / sum, f / sum))
+        (sum > 0.0).then_some((d / sum, i / sum, f / sum))
     }
 
     /// Dead row versions as a share of all row versions (live + dead).
@@ -482,7 +482,7 @@ impl TableStats {
     pub fn dead_ratio(&self) -> Option<f64> {
         let (live, dead) = (self.rows?, self.dead_rows?);
         let total = live.checked_add(dead)?;
-        (total > 0).then(|| dead as f64 / total as f64)
+        (total > 0).then_some(dead as f64 / total as f64)
     }
 
     /// Is the dead-row share worth mentioning? See [`DEAD_ROW_WARN`].
