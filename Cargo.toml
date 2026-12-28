@@ -273,9 +273,11 @@ csv = "1"
 # every other format. It is the one place in `schemaic-core` whose tests touch
 # the filesystem; `export::export_xlsx_chunks` states why.
 #
-# `calamine` reads, at **0.38** — the release that fixes RUSTSEC-2026-0436, a
-# panic and an unbounded allocation in its CFB/OLE2 parser on a crafted `.xls`
-# or `.xlsb`, which is exactly what an import opens. Note the quick-xml it pulls
+# `calamine` reads, at **0.39** — the release that fixes RUSTSEC-2026-0628,
+# panics and unbounded allocations in its `.xls`/`.xlsb`/`.ods` record parsers
+# (0.38 had fixed RUSTSEC-2026-0436, the same in its CFB/OLE2 container
+# reader). An import opens only `.xlsx` today, so neither reader is reached, but
+# the floor stays at the fixed release rather than resting on that. Note the quick-xml it pulls
 # is **0.42**, past the 0.41 that fixes RUSTSEC-2026-0194/0195 — which matters
 # here and nowhere else in the tree: an imported `.xlsx` is the first untrusted
 # XML this app has ever parsed. The tree carried a vulnerable 0.39 alongside it
@@ -287,7 +289,7 @@ csv = "1"
 # shows two again — both fixed — and `deny.toml` keeps the standing warning
 # never to deduplicate a duplicate *downwards*.
 rust_xlsxwriter = { version = "0.99", features = ["constant_memory"] }
-calamine = "0.38"
+calamine = "0.39"
 # **A runtime dependency of core**: before calamine inflates an `.xlsx` (a zip),
 # `import::inflated_refusal` reads the archive's central directory to size what
 # it would inflate to. The tests also use it to re-zip a real workbook with its
