@@ -12,8 +12,9 @@
 //!
 //! This module is the *pure, testable* layer: it defines the [`SecretStore`]
 //! seam and the transforms over a [`ConnectionsFile`] (hydrate on load, sanitize
-//! on save, forget on delete). The real keyring-backed store lives in the app
-//! crate so the heavy `keyring` / D-Bus dependency stays out of the pure core;
+//! on save, forget on delete). The real keyring-backed store lives in
+//! `schemaic-conn` so the heavy keyring-store / D-Bus dependencies stay out of
+//! the pure core;
 //! tests here drive the transforms through an in-memory fake.
 //!
 //! Design invariant (see `docs/architecture.md`): after a save, `connections.json` holds **no

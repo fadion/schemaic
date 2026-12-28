@@ -72,12 +72,22 @@ live both ways, a keyring-3 write read by the new store and the reverse; on Linu
 `service` and `username` attributes, which keyring 3's items carried beside a `target="default"`
 the search ignores; on macOS a generic password per service and account in the login keychain.
 The Linux and macOS halves were checked against the crates' source, not on a live machine.
-`native_store()` builds the OS store on first use and shares it process-wide in a
-`Mutex<Option<Arc<CredentialStore>>>`, and `entry(account)` is `Entry::new_in_store` in it. **A
-store that failed to build is not cached**: on Linux building it opens the session-bus
-connection, and a keyring daemon not up yet must get its chance at the next call — the same "ask
-again" an unread secret gets. `build_native_store()` is one function per OS behind a `cfg`; any
-other platform gets `keyring_core::Error::NotSupportedByStore`, which is the plaintext fallback.
+`native_store()` builds the OS store **afresh for every keyring operation**, and
+`entry(account)` is `Entry::new_in_store` in it; the store is dropped with the entry, as keyring 3
+connected per operation. **Never keep one for the process — it was kept, and it broke twice.**
+The move first built the store once and held it in a `Mutex<Option<Arc<CredentialStore>>>`. On
+Linux a store is a session-bus connection plus a Secret Service session negotiated with the
+provider, which the provider's process holds: a provider that restarted mid-session (KeePassXC
+closed and reopened, `gnome-keyring-daemon` restarted) left every later read and write failing
+until Schemaic restarted, each changed password kept in plaintext by `sanitize_file`'s fallback
+meanwhile. And `zbus-secret-service-keyring-store` guards its connection with a mutex held across
+`unlock_all`'s unlock prompt, so a save on the UI thread waited behind another thread's prompt and
+the window froze (release review v0.41.0, SA-L1-01 and SA-L1-02). Windows' and macOS's stores hold
+no session, so keeping one bought nothing there either. A fresh store also gives a keyring daemon
+not up yet its chance at the next call — the same "ask again" an unread secret gets — and means
+`save_connections`' keyring calls share no store with a read on another thread.
+`build_native_store()` is one function per OS behind a `cfg`; any other platform gets
+`keyring_core::Error::NotSupportedByStore`, which is the plaintext fallback.
 `classify_get`/`classify_delete` match `keyring_core::Error::NoEntry` as their *no secret here*.
 **zbus must stay on its own runtime (`rt-default`, never `rt-tokio`), and for a long time it was
 not.** Under rfd 0.14, floem's `rfd-tokio`
@@ -92,11 +102,13 @@ inside `rt.block_on(dispatch(..))`, and `hydrate_for_cli` → `KeyringStore::get
 `schemaic list` reads no secret and never tripped it; the GUI then read the keyring from its UI
 thread, which drives no runtime; Windows' Credential Manager is synchronous. **So
 `KeyringStore::{get,set,delete}` each run their whole body, `entry()` included — and with it
-the store's first build — through
+the store's build — through
 `off_runtime`**, a `std::thread::scope` thread with no runtime context whatever the caller's,
-whose panic is resumed on the caller. It is fixed at this boundary rather than at the CLI's call
+whose panic is resumed on the caller. It runs off the caller's runtime but on its time:
+`off_runtime` joins, so the caller waits for the build's D-Bus round trip as for the operation's. It is fixed at this boundary rather than at the CLI's call
 site so that no caller, present or future, can trip it; the price is a thread spawn per secret,
-against a D-Bus round trip per secret. Don't "simplify" it back to a direct call because the
+against the per-secret cost it sits beside — on Linux a session-bus connect and a Secret Service
+session as well as the operation's own round trip, as under keyring 3. Don't "simplify" it back to a direct call because the
 GUI works without it — **nor because zbus is on its own runtime now.** The same `rfd-tokio` was
 silently killing every Linux file dialog (*Floem 0.2 gotchas*), and the switch to
 `rfd-async-std` that fixed those gave the keyring's zbus the backend its manifest asked for; the

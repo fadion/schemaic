@@ -9,7 +9,7 @@
 //! so a machine with no working keyring degrades to the legacy plaintext path
 //! rather than breaking (see [`schemaic_core::secrets::sanitize_file`]).
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use keyring_core::{CredentialStore, Entry};
 use schemaic_core::connection::Connection;
@@ -24,24 +24,27 @@ const SERVICE: &str = "schemaic";
 /// Service / Keychain, per the target-gated store crate — [`native_store`]).
 pub struct KeyringStore;
 
-/// The OS's credential store, built on first use and then shared by every
-/// keyring call in the process.
+/// The OS's credential store, **built afresh for every keyring operation** and
+/// dropped with it — as keyring 3 connected per operation.
 ///
-/// **A store that failed to build is not kept**: on Linux, building it opens the
-/// session bus connection, and a keyring daemon that was not up yet (a login
-/// still settling, a desktop that starts it on demand) must get its chance at
-/// the next call — the same "ask again" a locked keyring gets from [`secret`].
-/// Held only by keyring calls, which already run on a thread of their own
-/// ([`off_runtime`]), so the build's D-Bus round trip blocks no caller.
+/// **Never one store for the process.** On Linux a store is a session-bus
+/// connection plus a Secret Service session negotiated with the provider, and
+/// the provider's process is what holds that session. A store kept for the
+/// process outlived a provider that restarted (KeePassXC closed and reopened,
+/// `gnome-keyring-daemon` restarted), and every read and write after that
+/// failed until Schemaic restarted — each changed password left in plaintext
+/// by `sanitize_file`'s fallback meanwhile. And the store guards its one
+/// connection with a mutex it holds across the provider's unlock prompt, so a
+/// save on the UI thread waited behind another thread's prompt and the window
+/// froze. Release review v0.41.0, SA-L1-01 and SA-L1-02. A fresh store per
+/// operation also gives a daemon that was not up yet its chance at the next
+/// call, the same "ask again" a locked keyring gets from [`secret`].
+///
+/// Called only from inside [`off_runtime`], so the build runs off the
+/// caller's runtime — but on its time: `off_runtime` joins, so the caller waits
+/// for the build's D-Bus round trip like the operation's own.
 fn native_store() -> keyring_core::Result<Arc<CredentialStore>> {
-    static STORE: Mutex<Option<Arc<CredentialStore>>> = Mutex::new(None);
-    let mut held = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(store) = held.as_ref() {
-        return Ok(Arc::clone(store));
-    }
-    let store = build_native_store()?;
-    *held = Some(Arc::clone(&store));
-    Ok(store)
+    build_native_store()
 }
 
 /// Windows Credential Manager. Its default store names a credential
@@ -421,7 +424,9 @@ pub fn hydrate_for_cli(conn: &mut Connection, supplied: &[SecretKind]) -> Vec<St
 pub fn save_connections(file: &ConnectionsFile, saving: Saving) -> Option<persist::Notice> {
     // Held for the whole save: a read landing in between would be recorded and
     // then overwritten by this save's copy. Taking it never waits on a prompt,
-    // since no keyring read holds it (`last_hydration`).
+    // since no keyring read holds it (`last_hydration`) — and the save's own
+    // keyring calls share no store with a read, so none waits behind another
+    // thread's unlock prompt either (`native_store`).
     let mut hydration = hydration();
     let sanitized = secrets::sanitize_file(file, &KeyringStore, &hydration);
     persist::save_connections(&sanitized.file, saving);
