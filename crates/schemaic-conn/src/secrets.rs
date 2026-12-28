@@ -9,9 +9,9 @@
 //! so a machine with no working keyring degrades to the legacy plaintext path
 //! rather than breaking (see [`schemaic_core::secrets::sanitize_file`]).
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use keyring::Entry;
+use keyring_core::{CredentialStore, Entry};
 use schemaic_core::connection::Connection;
 use schemaic_core::persist::{self, ConnectionsFile, Saving};
 use schemaic_core::secrets::{self, Hydration, SecretKind, SecretStore, StoreError};
@@ -21,8 +21,66 @@ use schemaic_core::secrets::{self, Hydration, SecretKind, SecretStore, StoreErro
 const SERVICE: &str = "schemaic";
 
 /// The real secret store: the OS keyring (Windows Credential Manager / Secret
-/// Service / Keychain, per the target-gated `keyring` backend).
+/// Service / Keychain, per the target-gated store crate — [`native_store`]).
 pub struct KeyringStore;
+
+/// The OS's credential store, built on first use and then shared by every
+/// keyring call in the process.
+///
+/// **A store that failed to build is not kept**: on Linux, building it opens the
+/// session bus connection, and a keyring daemon that was not up yet (a login
+/// still settling, a desktop that starts it on demand) must get its chance at
+/// the next call — the same "ask again" a locked keyring gets from [`secret`].
+/// Held only by keyring calls, which already run on a thread of their own
+/// ([`off_runtime`]), so the build's D-Bus round trip blocks no caller.
+fn native_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    static STORE: Mutex<Option<Arc<CredentialStore>>> = Mutex::new(None);
+    let mut held = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(store) = held.as_ref() {
+        return Ok(Arc::clone(store));
+    }
+    let store = build_native_store()?;
+    *held = Some(Arc::clone(&store));
+    Ok(store)
+}
+
+/// Windows Credential Manager. Its default store names a credential
+/// `{user}.{service}` — keyring 3's target name, so entries saved before the
+/// move are the same entries.
+#[cfg(windows)]
+fn build_native_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Ok(windows_native_keyring_store::Store::new()? as Arc<CredentialStore>)
+}
+
+/// Secret Service over zbus, on zbus's own runtime (never its `tokio` one —
+/// `zbus_is_not_on_its_tokio_backend`). It searches on the `service` and
+/// `username` attributes alone, which keyring 3's items carry beside a
+/// `target` attribute, so those still match.
+#[cfg(target_os = "linux")]
+fn build_native_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Ok(zbus_secret_service_keyring_store::Store::new()? as Arc<CredentialStore>)
+}
+
+/// The login keychain, a generic password per service and account — as
+/// keyring 3 stored it.
+#[cfg(target_os = "macos")]
+fn build_native_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Ok(apple_native_keyring_store::keychain::Store::new()? as Arc<CredentialStore>)
+}
+
+/// Anywhere else there is no keyring, and every secret takes the plaintext
+/// fallback `sanitize_file` keeps for a machine without one.
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn build_native_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Err(keyring_core::Error::NotSupportedByStore(
+        "no OS keyring on this platform".into(),
+    ))
+}
+
+/// An entry for `account` under [`SERVICE`] in [`native_store`].
+fn entry(account: &str) -> keyring_core::Result<Entry> {
+    Entry::new_in_store(&native_store()?, SERVICE, account)
+}
 
 /// **The classification the whole secret-protection scheme rests on**, as a
 /// function of the backend's answer alone.
@@ -39,10 +97,10 @@ pub struct KeyringStore;
 /// correctly by construction — collapse the match here and every one of those
 /// tests still passes, which is exactly the shape CLAUDE.md's TDD rule warns
 /// about, with the seam at a trait impl rather than a function call.
-fn classify_get(answer: Result<String, keyring::Error>) -> Result<Option<String>, StoreError> {
+fn classify_get(answer: Result<String, keyring_core::Error>) -> Result<Option<String>, StoreError> {
     match answer {
         Ok(p) => Ok(Some(p)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(e) => Err(StoreError(e.to_string())),
     }
 }
@@ -52,8 +110,8 @@ fn classify_get(answer: Result<String, keyring::Error>) -> Result<Option<String>
 /// is the outcome the caller wanted, and anything else is the store failing to
 /// answer — which must not read as a success, or a password the user cleared
 /// comes back on the next launch.
-fn classify_delete(answer: Result<(), keyring::Error>) -> bool {
-    matches!(answer, Ok(()) | Err(keyring::Error::NoEntry))
+fn classify_delete(answer: Result<(), keyring_core::Error>) -> bool {
+    matches!(answer, Ok(()) | Err(keyring_core::Error::NoEntry))
 }
 
 /// Run a keyring operation on a thread of its own, **never on the caller's**.
@@ -63,8 +121,8 @@ fn classify_delete(answer: Result<(), keyring::Error>) -> bool {
 /// runtime zbus kept for itself, and Tokio refuses that on a thread already
 /// driving a runtime: the GUI reads the keyring from its UI thread, which drives
 /// none, but the headless CLI reads it inside its own `block_on`, and `schemaic
-/// query` exited 101 on every Linux desktop (issue #1). zbus is on `async-io`
-/// now (`zbus_is_not_on_its_tokio_backend`), and this stays anyway: a backend
+/// query` exited 101 on every Linux desktop (issue #1). zbus is on its own
+/// runtime now (`zbus_is_not_on_its_tokio_backend`), and this stays anyway: a backend
 /// is a feature any dependency can flip, and the rule does not depend on it.
 /// The GUI's reads now come from Tokio's blocking pool too ([`secret`] is
 /// called at connect time), whose threads carry the runtime's context — so the
@@ -85,22 +143,18 @@ fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 impl SecretStore for KeyringStore {
     fn get(&self, account: &str) -> Result<Option<String>, StoreError> {
         off_runtime(|| {
-            let entry = Entry::new(SERVICE, account).map_err(|e| StoreError(e.to_string()))?;
+            let entry = entry(account).map_err(|e| StoreError(e.to_string()))?;
             classify_get(entry.get_password())
         })
     }
 
     fn set(&self, account: &str, secret: &str) -> bool {
-        off_runtime(|| {
-            Entry::new(SERVICE, account)
-                .and_then(|e| e.set_password(secret))
-                .is_ok()
-        })
+        off_runtime(|| entry(account).and_then(|e| e.set_password(secret)).is_ok())
     }
 
     fn delete(&self, account: &str) -> bool {
         off_runtime(|| {
-            let Ok(e) = Entry::new(SERVICE, account) else {
+            let Ok(e) = entry(account) else {
                 return false;
             };
             classify_delete(e.delete_credential())
@@ -446,13 +500,17 @@ mod tests {
     /// the answer is what cargo resolved across the whole build rather than what
     /// any one manifest asked for.
     ///
-    /// Every file dialog in the app runs on a bare `std::thread` (floem's
-    /// `file_action`), and on Linux reaches the desktop portal through zbus.
-    /// zbus's `tokio` backend panics there — "there is no reactor running" — so
-    /// with floem's `rfd-tokio` feature no dialog ever opened on Linux, silently:
-    /// the thread died and the callback never fired. Nothing on Windows or macOS
-    /// can notice it coming back; this can. It is also the backend this crate's
-    /// keyring asks for (`async-io`), which `rfd-tokio` used to override.
+    /// The Linux keyring store is zbus (`zbus-secret-service-keyring-store`), on
+    /// zbus's own runtime (`rt-default`). On its `tokio` backend instead, a
+    /// blocking keyring call runs `block_on` on a runtime zbus keeps for itself
+    /// — issue #1, which [`off_runtime`] now also stands in front of — and any
+    /// dependency can turn that backend on for the whole build: floem's
+    /// `rfd-tokio` once did, and with it every Linux file dialog thread panicked
+    /// ("there is no reactor running"), since under rfd 0.14 the dialogs reached
+    /// the portal through zbus too. The vendored floem is on rfd 0.18 now, which
+    /// has no zbus (`vendor/floem/PATCHES.md`, entry 12), so the keyring is what
+    /// this guards; `notify-rust`'s zbus is in the lock and checked too. Nothing
+    /// on Windows or macOS can notice a `tokio` zbus coming back; this can.
     #[test]
     fn zbus_is_not_on_its_tokio_backend() {
         let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
@@ -473,9 +531,10 @@ mod tests {
             // the space keeps `tokio-util` and friends out of the match.
             assert!(
                 !deps.contains("\"tokio\"") && !deps.contains("\"tokio "),
-                "zbus depends on tokio, so something enabled `zbus/tokio` (floem's \
-                 `rfd-tokio`?): every Linux file dialog thread will panic without a \
-                 Tokio runtime. Use floem's `rfd-async-std`."
+                "zbus depends on tokio, so something enabled `zbus/tokio` (the keyring \
+                 store's `rt-tokio`, or another zbus user's tokio feature): a blocking \
+                 keyring call then starts a Tokio runtime of its own (issue #1). Keep \
+                 every zbus on its own runtime."
             );
         }
     }
@@ -493,7 +552,7 @@ mod tests {
             classify_get(Ok("s3cret".into())),
             Ok(Some("s3cret".to_string()))
         );
-        assert_eq!(classify_get(Err(keyring::Error::NoEntry)), Ok(None));
+        assert_eq!(classify_get(Err(keyring_core::Error::NoEntry)), Ok(None));
     }
 
     /// Everything that is not `NoEntry` is *we could not read it*, and the
@@ -502,12 +561,15 @@ mod tests {
     #[test]
     fn every_other_backend_error_is_an_unreadable_secret_and_carries_its_reason() {
         let cases = [
-            keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("keyring is locked"))),
-            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("service down"))),
-            keyring::Error::BadEncoding(vec![0xff]),
-            keyring::Error::TooLong("service".into(), 32),
-            keyring::Error::Invalid("target".into(), "empty".into()),
-            keyring::Error::Ambiguous(vec![]),
+            keyring_core::Error::NoStorageAccess(Box::new(std::io::Error::other(
+                "keyring is locked",
+            ))),
+            keyring_core::Error::PlatformFailure(Box::new(std::io::Error::other("service down"))),
+            keyring_core::Error::BadEncoding(vec![0xff]),
+            keyring_core::Error::TooLong("service".into(), 32),
+            keyring_core::Error::Invalid("target".into(), "empty".into()),
+            keyring_core::Error::Ambiguous(vec![]),
+            keyring_core::Error::NotSupportedByStore("no OS keyring".into()),
         ];
         for e in cases {
             let expected = e.to_string();
@@ -524,13 +586,13 @@ mod tests {
     fn a_delete_is_only_done_when_the_entry_is_certainly_gone() {
         assert!(classify_delete(Ok(())));
         assert!(
-            classify_delete(Err(keyring::Error::NoEntry)),
+            classify_delete(Err(keyring_core::Error::NoEntry)),
             "nothing there is the outcome the caller wanted"
         );
-        assert!(!classify_delete(Err(keyring::Error::NoStorageAccess(
+        assert!(!classify_delete(Err(keyring_core::Error::NoStorageAccess(
             Box::new(std::io::Error::other("locked"))
         ))));
-        assert!(!classify_delete(Err(keyring::Error::PlatformFailure(
+        assert!(!classify_delete(Err(keyring_core::Error::PlatformFailure(
             Box::new(std::io::Error::other("down"))
         ))));
     }

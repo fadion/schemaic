@@ -105,20 +105,6 @@ ignore = [
     # it out of the tree. Remove this when the workspace stops depending on it
     # directly.
     "RUSTSEC-2026-0543",
-    # `zbus` stops reading a connection at a header field it doesn't know, so a
-    # peer on the same bus can cut the program off from it. The fix is in 5.19.1
-    # and 6.9, never in 4.x, and zbus 4.4.0 stays in the tree under two Linux
-    # crates that ask for `^4`: keyring 3 (through secret-service 4, the Secret
-    # Service store) and rfd 0.14 (through ashpd 0.8, the desktop portal file
-    # dialogs) in the vendored floem. notify-rust, the third zbus user, is on
-    # the fixed 5.19.1. All three are session-bus clients: nothing here is a
-    # D-Bus service or touches the system bus, so the advisory's case of a
-    # local user silencing a root service doesn't apply. What's left is a
-    # process of the same user's session cutting off a keyring read or a file
-    # dialog until restart, which that process could do anyway. The way off
-    # zbus 4 is keyring 4 (its D-Bus stores are separate crates now) and rfd
-    # 0.17+ (no zbus at all) in floem. Remove this when both have moved.
-    "RUSTSEC-2026-0724",
 ]
 
 [bans]

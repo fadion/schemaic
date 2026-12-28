@@ -52,13 +52,35 @@ and the keyring is not asked for it at all. It never touches
 `last_hydration`, which exists to stop a later *save* deleting a secret it never read, and
 there is no later save here. An unmigrated file still works — the plaintext it carries hydrates
 a connection exactly as a keyring entry would — it simply stays plaintext.
-The target-gated `keyring` backends
-came with it and are in this crate's manifest now: Windows Credential Manager, macOS Keychain,
-and on Linux the **pure-Rust** `async-secret-service` and not `sync-secret-service`, which pulls
-`dbus-secret-service` → `libdbus-sys` and would put a C system library into the portable
-glibc-2.31 zigbuild the tarball and the AppImage are built from. `schemaic-app`'s manifest keeps
-a two-line pointer where those blocks used to be.
-**The manifest asks for `async-io`, and for a long time did not get it.** floem's `rfd-tokio`
+The target-gated keyring backends
+came with it and are in this crate's manifest now — no longer the `keyring` 3 crate but
+`keyring-core` 1, the API, and one store crate per OS: `windows-native-keyring-store` (Credential
+Manager), `apple-native-keyring-store` with `keychain` (the login keychain), and on Linux the
+**pure-Rust** `zbus-secret-service-keyring-store` (`rt-default`, `crypto-rust`) and not
+`dbus-secret-service-keyring-store`, which pulls `libdbus-sys` and would put a C system library
+into the portable glibc-2.31 zigbuild the tarball and the AppImage are built from.
+`schemaic-app`'s manifest keeps a two-line pointer where those blocks used to be. **What forced
+the move off `keyring` 3 was RUSTSEC-2026-0724**: keyring 3.6.3 reached the Secret Service
+through `secret-service` 4 on zbus 4, which stops reading a connection at a header field it does
+not know, and the fix exists only in zbus 5.19.1 and 6.9 — no 4.x release carries it. The new
+Linux store is on zbus 6.9, and `deny.toml`'s ignore for the advisory is gone with the last zbus 4
+(the other holder was the vendored floem's file dialogs — *Floem 0.2 gotchas*). **Secrets saved
+before the move are the same entries**, because each store names one as keyring 3 did, under the
+same constant service `schemaic` and the same accounts: on Windows the target name
+`{user}.{service}` (the default store's delimiters), Enterprise persistence and UTF-16 — verified
+live both ways, a keyring-3 write read by the new store and the reverse; on Linux a search on the
+`service` and `username` attributes, which keyring 3's items carried beside a `target="default"`
+the search ignores; on macOS a generic password per service and account in the login keychain.
+The Linux and macOS halves were checked against the crates' source, not on a live machine.
+`native_store()` builds the OS store on first use and shares it process-wide in a
+`Mutex<Option<Arc<CredentialStore>>>`, and `entry(account)` is `Entry::new_in_store` in it. **A
+store that failed to build is not cached**: on Linux building it opens the session-bus
+connection, and a keyring daemon not up yet must get its chance at the next call — the same "ask
+again" an unread secret gets. `build_native_store()` is one function per OS behind a `cfg`; any
+other platform gets `keyring_core::Error::NotSupportedByStore`, which is the plaintext fallback.
+`classify_get`/`classify_delete` match `keyring_core::Error::NoEntry` as their *no secret here*.
+**zbus must stay on its own runtime (`rt-default`, never `rt-tokio`), and for a long time it was
+not.** Under rfd 0.14, floem's `rfd-tokio`
 feature turned on `rfd/tokio` → `ashpd/tokio` → `zbus/tokio`, cargo unifies features across the
 build, and zbus's `tokio` backend won — so every blocking keyring call on Linux ran
 `Runtime::block_on` on a runtime zbus kept, and Tokio panics when that happens on a thread
@@ -69,14 +91,17 @@ nesting a tokio runtime"), and `schemaic query -c <conn>` exited 101 on Linux wi
 inside `rt.block_on(dispatch(..))`, and `hydrate_for_cli` → `KeyringStore::get` ran there.
 `schemaic list` reads no secret and never tripped it; the GUI then read the keyring from its UI
 thread, which drives no runtime; Windows' Credential Manager is synchronous. **So
-`KeyringStore::{get,set,delete}` each run their whole body, `Entry::new` included, through
+`KeyringStore::{get,set,delete}` each run their whole body, `entry()` included — and with it
+the store's first build — through
 `off_runtime`**, a `std::thread::scope` thread with no runtime context whatever the caller's,
 whose panic is resumed on the caller. It is fixed at this boundary rather than at the CLI's call
 site so that no caller, present or future, can trip it; the price is a thread spawn per secret,
 against a D-Bus round trip per secret. Don't "simplify" it back to a direct call because the
-GUI works without it — **nor because zbus is on `async-io` now.** The same `rfd-tokio` was
+GUI works without it — **nor because zbus is on its own runtime now.** The same `rfd-tokio` was
 silently killing every Linux file dialog (*Floem 0.2 gotchas*), and the switch to
-`rfd-async-std` that fixed those gave this manifest the backend it asks for; `off_runtime` stays
+`rfd-async-std` that fixed those gave the keyring's zbus the backend its manifest asked for; the
+dialogs have since left zbus altogether (rfd 0.18, the vendored floem's `PATCHES.md` entry 12),
+so the keyring store is now the zbus user this rule is about. `off_runtime` stays
 regardless, because "a keyring call never runs on the caller's thread" should not rest on a
 backend any dependency in the build can flip back.
 `a_keyring_call_made_inside_a_runtime_does_not_start_one_on_its_thread`
@@ -86,7 +111,8 @@ dev-dependency here, and only that. `zbus_is_not_on_its_tokio_backend` pins the 
 it `include_str!`s the workspace `Cargo.lock` and fails if zbus's resolved dependency list names
 `tokio` — the outcome of feature unification across the whole build, which no single manifest
 shows. It checks every `zbus` the lock resolves, not the first, since a second major version
-can sit alongside and either one on `tokio` is the bug.
+can sit alongside and either one on `tokio` is the bug — today 6.9.0 under the keyring store and
+5.19.1 under `app::notify`'s `notify-rust`.
 **The move took this file out of the UI crate's source-gate census for a while**, and it is
 back in: `source_gate::workspace_sources()` lists `schemaic-conn` with a floor of its own (2),
 and `the_wider_scan_reaches_the_keyring_store` asserts this file is among what it reads —

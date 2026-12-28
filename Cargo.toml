@@ -42,15 +42,16 @@ schemaic-ui = { path = "crates/schemaic-ui" }
 
 # UI
 # `rfd-async-std` enables the native file picker (`file_action::open_file` /
-# `save_as`) — every open and save dialog in the app. On Linux it reaches the
-# desktop portal over D-Bus through zbus, from a bare `std::thread` floem spawns
-# per dialog. **Not `rfd-tokio`**: that one puts zbus on its `tokio` backend,
-# which panics on a thread with no Tokio runtime ("there is no reactor
-# running"), so on Linux every dialog thread died before a picker opened and the
-# callback never fired. `rfd-async-std` puts zbus on its own `async-io`
-# executor, which needs no runtime — and despite the name pulls in no async-std,
-# only `async-fs`/`async-net`. It is also the backend `schemaic-conn`'s keyring
-# manifest asks for, which `rfd-tokio` used to override.
+# `save_as`) — every open and save dialog in the app, each on a bare
+# `std::thread` floem spawns. The vendored floem is on rfd 0.18
+# (`vendor/floem/PATCHES.md`, entry 12), which reaches the Linux desktop portal
+# through a libdbus it loads at run time rather than through zbus, so the
+# feature's name no longer picks a runtime: `rfd-async-std` and `rfd-tokio` are
+# the same feature now. Under rfd 0.14 `rfd-tokio` put zbus on its `tokio`
+# backend, which panicked on that runtime-less thread ("there is no reactor
+# running"), so no dialog ever opened on Linux; the name kept here is the one
+# that was right then, and `secrets::tests::zbus_is_not_on_its_tokio_backend`
+# still guards the keyring's zbus against the same backend.
 #
 # **`image-gif` / `image-bmp` are the binary-cell panel's preview**, and they are
 # here rather than left off because the alternative is worse than a missing

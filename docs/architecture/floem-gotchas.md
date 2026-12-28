@@ -64,17 +64,28 @@
   three measures, so `exclude = ["vendor"]` now covers two crates; its patches are under `db::mssql`.
 - **floem's file dialogs run on a thread with no runtime, so the `rfd` backend must need none.**
   `file_action::open_file`/`save_as` — every open and save dialog in the app — run
-  `rfd::FileDialog` on a bare `std::thread::spawn`. floem's `rfd-tokio` feature puts rfd → `ashpd`
-  → zbus on zbus's `tokio` backend, which calls `tokio::task::spawn` and panics on that thread
-  ("there is no reactor running"), so on Linux **no dialog ever opened**: the thread died before
-  any portal request, the `create_ext_action` callback never fired, and nothing was reported.
-  Windows and macOS use native dialogs with no D-Bus and never saw it. The feature is
-  `rfd-async-std`, which despite the name pulls in no async-std — ashpd's `async-std` is
-  `zbus/async-io` plus `async-fs`/`async-net` — and zbus's `async-io` executor needs no runtime.
-  Cargo unifies features, so any dependency enabling `zbus/tokio` brings the bug back; that is why
-  the guard, `conn::secrets`'s `zbus_is_not_on_its_tokio_backend`, reads `Cargo.lock` rather than a
-  manifest (the keyring there is the other zbus user — see `schemaic-conn` — and `app::notify`'s
-  `notify-rust` a third, on zbus 5 beside the other two's zbus 4).
+  `rfd::FileDialog` on a bare `std::thread::spawn`. Under Floem 0.2's rfd 0.14, floem's
+  `rfd-tokio` feature put rfd → `ashpd` → zbus on zbus's `tokio` backend, which calls
+  `tokio::task::spawn` and panicked on that thread ("there is no reactor running"), so on Linux
+  **no dialog ever opened**: the thread died before any portal request, the `create_ext_action`
+  callback never fired, and nothing was reported. Windows and macOS use native dialogs with no
+  D-Bus and never saw it. The fix then was `rfd-async-std`, which despite the name pulled in no
+  async-std — ashpd's `async-std` was `zbus/async-io` plus `async-fs`/`async-net` — and zbus's
+  `async-io` executor needs no runtime. **The vendored floem is on rfd 0.18 now**
+  (`vendor/floem/PATCHES.md`, entry 12, the one patch to the manifest rather than the source),
+  and the dialogs have no zbus at all: rfd 0.17 dropped `ashpd` and reaches the portal through
+  `libdbus-1.so.3`, `dlopen`ed at run time so nothing links at build time, falling back to
+  `zenity` where libdbus or the portal is missing. What forced it was RUSTSEC-2026-0724 in the
+  zbus 4 that `ashpd` 0.8 held, fixed only in zbus 5.19.1 and 6.9; with this and keyring 3 gone
+  (`conn/secrets.rs`) no zbus 4 is left, and neither is `deny.toml`'s ignore for it. rfd 0.18
+  has no runtime to choose, so floem's `rfd-async-std` and `rfd-tokio` are both just `dep:rfd` —
+  kept so floem's `cfg` gates and the workspace's `features = ["rfd-async-std"]` need no change;
+  the name in the root manifest no longer picks a backend. Still on `default-features = false`
+  with only `xdg-portal`: rfd's default `wayland` feature, which links `libwayland-client`, stays
+  off. The guard, `conn::secrets`'s `zbus_is_not_on_its_tokio_backend`, reads `Cargo.lock`
+  rather than a manifest because Cargo unifies features and any dependency enabling `zbus/tokio`
+  brings the panic back; the zbus it now covers are the keyring store's 6.9 (see
+  `schemaic-conn`) and `app::notify`'s `notify-rust`'s 5.19.
 - **Floem does not exit on macOS when the last window closes.** `AppHandle::close_window` calls
   `event_loop.exit()` on an empty window list under `#[cfg(not(target_os = "macos"))]` only, so on
   a Mac the process outlived its one window and *Restart to update* waited on it. The app's

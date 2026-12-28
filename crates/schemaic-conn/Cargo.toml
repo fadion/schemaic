@@ -9,31 +9,37 @@ schemaic-core = { workspace = true }
 tracing = { workspace = true }
 
 # OS keyring for saved connection secrets (DB/SSH passwords + key passphrase), so
-# `connections.json` holds no plaintext. Backend is target-gated: Windows Credential
-# Manager on Windows, Secret Service (GNOME Keyring / KWallet, via zbus + pure-Rust
-# crypto — no libdbus/OpenSSL system dep) on Linux, Keychain on macOS. A machine
-# with no working backend degrades gracefully (see `secrets::sanitize_file`).
+# `connections.json` holds no plaintext. `keyring-core` is the API; the store is
+# one native crate per OS, chosen by target: Windows Credential Manager on
+# Windows, Secret Service (GNOME Keyring / KWallet, via zbus + pure-Rust crypto —
+# no libdbus/OpenSSL system dep) on Linux, Keychain on macOS. All three name an
+# entry as keyring 3 did (`{account}.schemaic` on Windows; `service`/`username`
+# attributes on Linux; service/account on macOS), so secrets saved before the
+# move still resolve. A machine with no working backend degrades gracefully (see
+# `secrets::sanitize_file`).
 #
 # These live here rather than in `schemaic-app` because the headless CLI needs the
 # same store without the GUI's dependency graph: this crate is the seam, and it
 # pulls no floem.
+keyring-core = "1"
+
 [target.'cfg(windows)'.dependencies]
-keyring = { version = "3", default-features = false, features = ["windows-native"] }
+windows-native-keyring-store = { version = "1", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Pure-Rust Secret Service (zbus + RustCrypto), NOT `sync-secret-service` — that
-# one pulls `dbus-secret-service` → `libdbus-sys`, a C system lib that would break
-# the portable glibc-2.31 zigbuild / AppImage build. `async-io` is the zbus
-# backend, and nothing may turn on zbus's `tokio` one. floem's `rfd-tokio` once
-# did, with two separate effects: blocking keyring calls started a Tokio runtime
-# of their own (issue #1), and every Linux file dialog thread panicked for want
-# of one (`secrets::tests::zbus_is_not_on_its_tokio_backend`).
+# Pure-Rust Secret Service (zbus + RustCrypto), NOT `dbus-secret-service-keyring-store`
+# — that one pulls `libdbus-sys`, a C system lib that would break the portable
+# glibc-2.31 zigbuild / AppImage build. `rt-default` is zbus's own runtime, and
+# nothing may turn on zbus's `tokio` one (`rt-tokio` here). floem's `rfd-tokio`
+# once did, with two separate effects: blocking keyring calls started a Tokio
+# runtime of their own (issue #1), and every Linux file dialog thread panicked
+# for want of one (`secrets::tests::zbus_is_not_on_its_tokio_backend`).
 # `secrets::off_runtime` stays regardless — a keyring call never runs on the
 # caller's thread, whatever the backend.
-keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["rt-default", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", default-features = false, features = ["apple-native"] }
+apple-native-keyring-store = { version = "1", default-features = false, features = ["keychain"] }
 
 [dev-dependencies]
 # Only to reproduce the nested-runtime panic `off_runtime` exists to prevent.

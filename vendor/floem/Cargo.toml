@@ -110,8 +110,9 @@ features = ["serde"]
 [dependencies.raw-window-handle]
 version = "0.6.0"
 
+# schemaic patch (PATCHES.md): rfd 0.18 rather than 0.14 — no zbus.
 [dependencies.rfd]
-version = "0.14.0"
+version = "0.18.0"
 features = ["xdg-portal"]
 optional = true
 default-features = false
@@ -193,14 +194,9 @@ image-qoi = ["image/qoi"]
 image-tga = ["image/tga"]
 image-tiff = ["image/tiff"]
 image-webp = ["image/webp"]
-rfd-async-std = [
-    "dep:rfd",
-    "rfd/async-std",
-]
-rfd-tokio = [
-    "dep:rfd",
-    "rfd/tokio",
-]
+# schemaic patch (PATCHES.md): rfd 0.18 has no async runtime features.
+rfd-async-std = ["dep:rfd"]
+rfd-tokio = ["dep:rfd"]
 serde = [
     "floem-winit/serde",
     "dep:serde",

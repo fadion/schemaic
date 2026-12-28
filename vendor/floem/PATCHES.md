@@ -28,6 +28,8 @@ this directory and the `[patch]` entry.
 
 Each change is marked in the source with a `schemaic patch (PATCHES.md)`
 comment, so `grep -rn "schemaic patch" src` finds all of them.
+The one change to the manifest rather than the source, entry 12, carries the
+same comment in `Cargo.toml`.
 
 ### 1. `WindowConfig::app_id` — the window's application id on Linux
 
@@ -232,3 +234,31 @@ window off-screen.
 the `WindowConfig::physical_position` setter; `position` clears the flag.
 `src/app_handle.rs`, `new_window`: a physical position goes to the builder as
 winit's `PhysicalPosition`, rounded, which winit places exactly.
+
+### 12. rfd 0.18 — the file dialogs reach the portal without zbus
+
+**Why.** Floem 0.2 asks for rfd 0.14, whose Linux file dialogs reach the
+desktop portal through `ashpd` 0.8, and `ashpd` 0.8 through zbus 4. zbus 4 has
+RUSTSEC-2026-0724 (a header field it doesn't know stops it reading the
+connection), fixed only in zbus 5.19.1 and 6.9, and no 4.x release will carry
+it. rfd 0.17 dropped `ashpd` and zbus altogether: it speaks to the portal
+through libdbus, which it `dlopen`s at run time (`libdbus-1.so.3`), so nothing
+is linked at build time and the portable glibc-2.31 build is unaffected. Where
+libdbus or the portal is missing, it falls back to `zenity`, as 0.14 did.
+
+**What.** `Cargo.toml` only — `src/file_action.rs` builds the same
+`rfd::FileDialog` calls, whose signatures 0.18 kept:
+
+- `[dependencies.rfd]` asks for `0.18.0`, still with `default-features = false`
+  and only `xdg-portal`. rfd's default `wayland` feature, which links
+  `libwayland-client` to parent a dialog on its window, stays off, as 0.14 had
+  nothing like it and Floem passes no parent.
+- `rfd-async-std` and `rfd-tokio` are both just `dep:rfd`. rfd has no
+  `async-std` or `tokio` feature any more (it has no async runtime to choose),
+  and the two names stay so that `src/lib.rs` and `src/action.rs`, which gate
+  `file_action` on either, need no change, and so does the workspace's
+  `features = ["rfd-async-std"]`.
+
+Since the file dialogs no longer touch zbus, the Linux D-Bus client left in the
+app is the keyring's (`schemaic-conn`), plus `notify-rust`'s. When a later
+Floem asks for rfd 0.17 or newer itself, drop this entry.

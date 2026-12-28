@@ -11,7 +11,7 @@ passphrase, collected and stored by an earlier build for a feature that could ne
 `TlsPlan` carried no passphrase, so an encrypted key always failed blaming the file — and
 removing the `SecretKind` arm alone would have stranded that entry in the keyring, unread and
 undeletable through the app. The real keyring-backed store lives in `schemaic-conn`'s
-`secrets` module (the heavy `keyring`/D-Bus dep stays out of core); pure + unit-tested via an
+`secrets` module (the heavy keyring-store/D-Bus deps stay out of core); pure + unit-tested via an
 in-memory fake. **The connections export is a separate scrub, by design, not this one**:
 `sanitize_file` keeps plaintext on disk when the store is unavailable, which is the right
 answer for a save and the wrong one for a file handed to someone else, so

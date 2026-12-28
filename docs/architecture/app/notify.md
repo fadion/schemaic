@@ -14,9 +14,10 @@ tree), the notification centre on macOS, `org.freedesktop.Notifications` on Linu
 a `std::thread` of its own** because on Linux it is a blocking D-Bus call, and a notification
 daemon that never answers must not freeze the window; a failure is a `tracing::warn!` and
 nothing else, since the taskbar has already been asked either way. The crate's default `z`
-feature puts it on zbus 5 over `async-io`, beside the zbus 4 the keyring and rfd's `ashpd`
-share — which `conn::secrets`'s `zbus_is_not_on_its_tokio_backend` checks along with the
-other, since it reads every `zbus` the lock resolves (see *Floem 0.2 gotchas*).
+feature puts it on zbus 5 over `async-io`, beside the zbus 6 the keyring store is on (the
+file dialogs have none since rfd 0.18) — which `conn::secrets`'s `zbus_is_not_on_its_tokio_backend`
+checks along with the other, since it reads every `zbus` the lock resolves (see *Floem 0.2
+gotchas*).
 **Every platform needs the app's identity to put a name on it, and takes it differently.**
 Windows shows a toast only for an AppUserModelID it can resolve; without one it drops the toast
 or shows it as PowerShell's. An unpackaged app's is registered under
