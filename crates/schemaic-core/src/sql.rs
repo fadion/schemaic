@@ -6357,6 +6357,7 @@ pub fn read_only_refusal(sql: &str, dialect: SqlDialect) -> Result<(), ReadRefus
     let denied: Vec<usize> = (0..words.len())
         .filter(|&k| is_denied(&words[k], dialect))
         .filter(|&k| !(called[k] && is_builtin_call(&words[k], dialect)))
+        .filter(|&k| !names_what_show_shows(&words, k, dialect))
         .collect();
     if let Some(&k) = denied
         .iter()
@@ -6434,6 +6435,33 @@ fn locking_clause(words: &[String], k: usize) -> Option<&'static str> {
         "REPEATABLEREAD" => Some("REPEATABLEREAD"),
         _ => None,
     }
+}
+
+/// Is `words[k]` the word a `SHOW` statement shows — the `CREATE` of
+/// MySQL's `SHOW CREATE TABLE t` (and `DATABASE`, `VIEW`, `USER`, MariaDB's
+/// `SEQUENCE`, …), which prints a definition and creates nothing?
+///
+/// **That one word in that one place, never the rest of the `SHOW`**: MySQL
+/// evaluates a `SHOW … WHERE` expression on the server, so `SHOW TABLES WHERE
+/// SLEEP(10)` still has to meet the deny list on every other word.
+///
+/// **Only where `SHOW` is a read head** ([`read_only_heads`]), asked of the
+/// list rather than of an engine. Where it is not, the `SHOW` is no statement
+/// at all, and on SQL Server that is dangerous rather than merely an error:
+/// T-SQL needs no `;` between statements and runs a bare name at the head of
+/// a batch as a procedure, so `SHOW CREATE TABLE t (a INT)` is `EXEC SHOW`
+/// followed by a real `CREATE TABLE`. [`contains_write`] reads `SHOW` as a
+/// read head on every engine, so without this condition a writable SQL
+/// Server connection would have run that `CREATE` without asking. Every
+/// engine that has `SHOW` needs a `;` between statements, so there the
+/// `CREATE` can only be the word being shown.
+///
+/// Issue #35 — both gates refused every `SHOW CREATE` form as a write.
+fn names_what_show_shows(words: &[String], k: usize, dialect: SqlDialect) -> bool {
+    k == 1
+        && words[0] == "SHOW"
+        && words[1] == "CREATE"
+        && read_only_heads(dialect).contains(&"SHOW")
 }
 
 /// Does the statement advance a sequence with `NEXT VALUE FOR` — SQL Server's
@@ -6587,8 +6615,10 @@ pub fn contains_write(sql: &str, dialect: SqlDialect) -> bool {
                 if !read_head {
                     return true;
                 }
-                if words.iter().zip(&called).any(|(w, &c)| {
-                    WRITE_KEYWORDS.contains(&w.as_str()) && !(c && is_builtin_call(w, dialect))
+                if words.iter().zip(&called).enumerate().any(|(k, (w, &c))| {
+                    WRITE_KEYWORDS.contains(&w.as_str())
+                        && !(c && is_builtin_call(w, dialect))
+                        && !names_what_show_shows(&words, k, dialect)
                 }) {
                     return true;
                 }
@@ -10945,6 +10975,122 @@ mod tests {
         // is no read there.
         assert!(super::contains_write("FROM t; DELETE FROM t", d));
         assert!(super::contains_write("SUMMARIZE t", SqlDialect::Postgres));
+    }
+
+    /// Issue #35: **`SHOW CREATE …` is a read**, and both gates refused it —
+    /// the unattended one as "`CREATE` is not permitted", the editor's on a
+    /// read-only connection as modifying data, and a writable one asked to
+    /// confirm it. The `CREATE` right after a `SHOW` head names what is shown.
+    #[test]
+    fn show_create_is_a_read_to_both_gates() {
+        let d = SqlDialect::MySql;
+        let read_only = GuardPolicy {
+            dialect: d,
+            read_only: true,
+            confirm_writes: true,
+            no_database: false,
+        };
+        let writable = GuardPolicy {
+            read_only: false,
+            ..read_only
+        };
+        for sql in [
+            "SHOW CREATE TABLE t",
+            "SHOW CREATE DATABASE db",
+            "SHOW CREATE SCHEMA db",
+            "SHOW CREATE VIEW v",
+            "SHOW CREATE PROCEDURE p",
+            "SHOW CREATE FUNCTION f",
+            "SHOW CREATE TRIGGER tr",
+            "SHOW CREATE EVENT e",
+            "SHOW CREATE USER 'u'@'%'",
+            "SHOW CREATE SEQUENCE s",
+            "show create table `t`",
+            "/* why */ SHOW CREATE TABLE db.t",
+        ] {
+            assert_eq!(super::read_only_reason(sql, d), Ok(()), "{sql}");
+            assert!(!super::contains_write(sql, d), "{sql}");
+            assert_eq!(
+                run_verdict(&[sql.to_string()], read_only),
+                RunVerdict::Allow,
+                "{sql}"
+            );
+            assert_eq!(
+                run_verdict(&[sql.to_string()], writable),
+                RunVerdict::Allow,
+                "{sql}"
+            );
+        }
+    }
+
+    /// **Only where `SHOW` is a read**: T-SQL needs no `;` between statements
+    /// and runs a bare name at the head of a batch as a procedure, so on SQL
+    /// Server `SHOW CREATE TABLE t (a INT)` is `EXEC SHOW` and then a
+    /// `CREATE TABLE`. There the `CREATE` stays a write to the editor, so a
+    /// writable connection still asks before running it — and SQLite, with no
+    /// `SHOW` either, keeps the answer it had.
+    #[test]
+    fn show_create_is_still_a_write_where_show_is_no_read() {
+        for d in [SqlDialect::MsSql, SqlDialect::Sqlite] {
+            let writable = GuardPolicy {
+                dialect: d,
+                read_only: false,
+                confirm_writes: true,
+                no_database: false,
+            };
+            let sql = "SHOW CREATE TABLE t (a INT)";
+            assert!(super::contains_write(sql, d), "{d:?}");
+            assert!(
+                matches!(
+                    run_verdict(&[sql.to_string()], writable),
+                    RunVerdict::Confirm(_)
+                ),
+                "{d:?}"
+            );
+            assert!(super::read_only_reason(sql, d).is_err(), "{d:?}");
+        }
+        // And where it is a read, the other engines' `SHOW CREATE`-less
+        // `SHOW` is still that: PostgreSQL and DuckDB need a `;` between
+        // statements, so the server refuses the text as one statement.
+        for d in [SqlDialect::Postgres, SqlDialect::DuckDb] {
+            assert!(!super::contains_write("SHOW CREATE TABLE t", d), "{d:?}");
+        }
+    }
+
+    /// The exemption is that one word in that one place, **not the whole
+    /// `SHOW`**: MySQL evaluates a `SHOW … WHERE` expression on the server, so
+    /// letting every `SHOW` past the deny list would let it sleep or read a
+    /// server file there.
+    #[test]
+    fn show_is_still_scanned_past_the_word_it_shows() {
+        let d = SqlDialect::MySql;
+        for sql in [
+            "SHOW TABLES WHERE SLEEP(10)",
+            "SHOW DATABASES WHERE LOAD_FILE('/etc/passwd') IS NOT NULL",
+            "SHOW CREATE TABLE t; DROP TABLE t",
+            // A `CREATE` anywhere but straight after the head.
+            "SHOW TABLES CREATE TABLE x (a INT)",
+            "SHOW SHOW CREATE TABLE t",
+        ] {
+            assert!(super::read_only_reason(sql, d).is_err(), "{sql}");
+        }
+        // Only a `SHOW` head shows anything.
+        for sql in [
+            "CREATE TABLE t (a INT)",
+            "SELECT 1 CREATE",
+            "EXPLAIN CREATE TABLE t (a INT)",
+        ] {
+            assert!(super::read_only_reason(sql, d).is_err(), "{sql}");
+            assert!(super::contains_write(sql, d), "{sql}");
+        }
+        assert!(super::contains_write(
+            "SHOW CREATE TABLE t; DROP TABLE t",
+            d
+        ));
+        assert!(super::contains_write(
+            "SHOW TABLES CREATE TABLE x (a INT)",
+            d
+        ));
     }
 
     /// (S4-L6-01) **Every head the unattended gate admits is a read to the

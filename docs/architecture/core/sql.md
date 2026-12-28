@@ -280,6 +280,27 @@ that way is the safe direction. What the text cannot tell from the builtin is an
 function of the same name, and that is `Enforce::ReadOnly`'s to refuse, as for any function that
 writes. PostgreSQL's and SQL Server's call allowlists already listed `replace`, so they needed
 no change.
+**The `CREATE` straight after a `SHOW` head names what is shown** (`names_what_show_shows`,
+GitHub issue #35). `CREATE` is on `DENY_ANY_ENGINE` and on `WRITE_KEYWORDS`, both matched as
+whole words anywhere in the statement, so every MySQL `SHOW CREATE TABLE`/`DATABASE`/`VIEW`/
+`PROCEDURE`/`FUNCTION`/`TRIGGER`/`EVENT`/`USER` and MariaDB's `SHOW CREATE SEQUENCE` was refused
+as a write — by this gate as "`CREATE` is not permitted in a read-only query", and by
+`contains_write` as modifying data on a read-only connection's editor, as a write to confirm on a
+writable one with confirmation on, and as no read for the *All rows* export's re-run. Both scans
+now skip that one word in that one place — word 1 of a statement whose word 0 is `SHOW` — beside
+the `is_builtin_call` skip. **It is deliberately not "a `SHOW` is a read", which the issue
+proposed**: MySQL evaluates a `SHOW … WHERE` expression on the server, so `SHOW TABLES WHERE
+SLEEP(10)` and `SHOW DATABASES WHERE LOAD_FILE('/etc/passwd') IS NOT NULL` still have to meet the
+deny list on every other word, and a `CREATE` anywhere else — `SHOW TABLES CREATE TABLE x (a
+INT)`, `EXPLAIN CREATE TABLE …` — is still refused (`show_create_is_a_read_to_both_gates`,
+`show_is_still_scanned_past_the_word_it_shows`). **And only where `SHOW` is one of the engine's
+`read_only_heads`** — asked of that list, not of an engine. `contains_write`'s fixed heads hold
+`SHOW` on every engine, and on SQL Server a `SHOW` that is no statement is a hazard rather than a
+syntax error: T-SQL needs no `;` between statements and runs a bare name at the head of a batch
+as a procedure, so `SHOW CREATE TABLE t (a INT)` is `EXEC SHOW` followed by a real `CREATE
+TABLE`, which an exemption read off the shape alone let a writable connection run without asking
+(`show_create_is_still_a_write_where_show_is_no_read`). Every engine that has `SHOW` needs a `;`
+between statements, so there the `CREATE` can only be the word being shown.
 **A read-only session does not refuse a write that is not transactional, so on PostgreSQL the
 text gate has to judge functions.** Replication slots and origins, statistics resets, WAL
 switches, restore points, backup markers, `pg_promote` and WAL-replay pause never call
