@@ -330,6 +330,12 @@ Re-introducing the anti-patterns these guard against is a regression:
   `schemaic-db`'s entry for the `sql_mode` smuggle that closed). That session half is pinned by
   source, as the editor's is — `every_headless_read_runs_on_a_read_only_session` — since dropping
   it to `Enforce::None` kept every behavioural test green.
+  **The head the allowlist admits must be one every server reads.** The lexer reads a MySQL
+  version comment's body as code, so the deny scan sees what may run; a server below the marker's
+  version skips it, and `/*M!999999 SELECT */ PURGE BINARY LOGS BEFORE NOW()` was a `SELECT` to the
+  gate and a `PURGE` the read-only session accepts. A statement whose head opens inside or behind
+  a version comment is refused before the head is read (`sql::head_follows_a_version_comment` —
+  `core::sql`'s entry).
   **On DuckDB neither half covers a file read, so the three read functions also seal the
   handle.** A DuckDB read can open any file on this machine — `read_csv`, `read_parquet`, and
   `FROM 'secrets.csv'`, a string in table position that no deny list can name — and a read-only

@@ -3572,6 +3572,7 @@ read-only-denied = `{ $word }` nuk lejohet në një kërkesë vetëm për lexim
 read-only-advances-sequence = `NEXT VALUE FOR` e çon përpara një sekuencë, gjë që një kërkesë vetëm për lexim nuk e bën
 read-only-unlisted-call = `{ $name }` nuk është funksion i njohur si vetëm për lexim, prandaj nuk lejohet në një kërkesë vetëm për lexim; refuzohen edhe funksionet nga zgjerimet ose të përkufizuara në bazën e të dhënave
 read-only-locks = `{ $clause }` bllokon rreshtat që lexon, gjë që një kërkesë vetëm për lexim nuk e bën; hiqni klauzolën e bllokimit
+read-only-version-comment-head = deklarata fillon brenda një komenti versioni (`/*! … */`), të cilin serveri mund ta kapërcejë dhe të ekzekutojë në vend të tij atë që vijon; filloni atë me vetë leximin
 guard-no-database = Nuk është zgjedhur bazë të dhënash.
 guard-writes-one = Ky urdhër ndryshon të dhëna.
 guard-writes-several = Këta urdhra ndryshojnë të dhëna.

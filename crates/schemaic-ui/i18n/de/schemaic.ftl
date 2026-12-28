@@ -3335,6 +3335,7 @@ read-only-denied = `{ $word }` ist in einer lesenden Abfrage nicht erlaubt
 read-only-advances-sequence = `NEXT VALUE FOR` schaltet eine Sequenz weiter, was eine lesende Abfrage nicht tut
 read-only-unlisted-call = `{ $name }` ist keine als rein lesend bekannte Funktion und daher in einer lesenden Abfrage nicht erlaubt; Funktionen aus Erweiterungen oder aus der Datenbank selbst werden ebenfalls abgelehnt
 read-only-locks = `{ $clause }` sperrt die gelesenen Zeilen, was eine lesende Abfrage nicht tut; entferne die Sperrklausel
+read-only-version-comment-head = die Anweisung beginnt in einem Versionskommentar (`/*! … */`), den ein Server überspringen und stattdessen das Folgende ausführen kann; beginne sie mit dem Lesen selbst
 guard-no-database = Keine Datenbank ausgewählt.
 guard-writes-one = Diese Anweisung ändert Daten.
 guard-writes-several = Diese Anweisungen ändern Daten.

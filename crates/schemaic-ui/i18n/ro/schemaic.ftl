@@ -3699,6 +3699,7 @@ read-only-denied = `{ $word }` nu este permis într-o interogare doar pentru cit
 read-only-advances-sequence = `NEXT VALUE FOR` avansează o secvență, ceea ce o interogare doar pentru citire nu face
 read-only-unlisted-call = `{ $name }` nu este o funcție cunoscută ca fiind doar pentru citire, așa că nu este permisă într-o interogare doar pentru citire; funcțiile din extensii sau definite în baza de date sunt și ele refuzate
 read-only-locks = `{ $clause }` blochează rândurile pe care le citește, ceea ce o interogare doar pentru citire nu face; elimină clauza de blocare
+read-only-version-comment-head = instrucțiunea începe într-un comentariu de versiune (`/*! … */`), pe care un server îl poate sări, rulând în schimb ce urmează; începe-o cu citirea însăși
 guard-no-database = Nicio bază de date selectată.
 guard-writes-one = Această instrucțiune modifică date.
 guard-writes-several = Aceste instrucțiuni modifică date.

@@ -1057,6 +1057,7 @@ fn read_only_reason_text(r: &schemaic_core::sql::ReadOnlyReason) -> String {
             tr!("read-only-unlisted-call", name = name.as_str())
         }
         &ReadOnlyReason::Locks { clause } => tr!("read-only-locks", clause = clause),
+        ReadOnlyReason::VersionCommentHead => tr!("read-only-version-comment-head"),
     }
 }
 
@@ -2138,6 +2139,7 @@ mod tests {
             ReadOnlyReason::Locks {
                 clause: "FOR UPDATE",
             },
+            ReadOnlyReason::VersionCommentHead,
         ];
         for d in [
             SqlDialect::MySql,

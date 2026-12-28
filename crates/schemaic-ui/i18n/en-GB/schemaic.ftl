@@ -4233,6 +4233,7 @@ read-only-denied = `{ $word }` is not permitted in a read-only query
 read-only-advances-sequence = `NEXT VALUE FOR` advances a sequence, which a read-only query does not
 read-only-unlisted-call = `{ $name }` is not a function known to be read-only, so it is not permitted in a read-only query; functions from extensions or defined in the database are refused too
 read-only-locks = `{ $clause }` locks the rows it reads, which a read-only query does not; drop the locking clause
+read-only-version-comment-head = the statement starts inside a version comment (`/*! … */`), which a server may skip and run what follows instead; start it with the read itself
 guard-no-database = No database selected.
 guard-writes-one = This statement modifies data.
 guard-writes-several = These statements modify data.

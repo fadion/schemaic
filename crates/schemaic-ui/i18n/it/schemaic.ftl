@@ -3575,6 +3575,7 @@ read-only-denied = `{ $word }` non è consentito in una query in sola lettura
 read-only-advances-sequence = `NEXT VALUE FOR` fa avanzare una sequenza, cosa che una query in sola lettura non fa
 read-only-unlisted-call = `{ $name }` non è una funzione nota come di sola lettura, quindi non è consentita in una query in sola lettura; vengono rifiutate anche le funzioni delle estensioni o definite nel database
 read-only-locks = `{ $clause }` blocca le righe che legge, cosa che una query in sola lettura non fa; rimuovi la clausola di lock
+read-only-version-comment-head = l'istruzione inizia dentro un commento di versione (`/*! … */`), che un server può saltare eseguendo invece ciò che segue; iniziala con la lettura stessa
 guard-no-database = Nessun database selezionato.
 guard-writes-one = Questa istruzione modifica dati.
 guard-writes-several = Queste istruzioni modificano dati.

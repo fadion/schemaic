@@ -3572,6 +3572,7 @@ read-only-denied = `{ $word }` is niet toegestaan in een alleen-lezen query
 read-only-advances-sequence = `NEXT VALUE FOR` verhoogt een reeks, en dat doet een alleen-lezen query niet
 read-only-unlisted-call = `{ $name }` is geen functie waarvan bekend is dat ze alleen leest, dus ze is niet toegestaan in een alleen-lezen query; functies uit extensies of gedefinieerd in de database worden ook geweigerd
 read-only-locks = `{ $clause }` vergrendelt de rijen die het leest, en dat doet een alleen-lezen query niet; laat de vergrendelingsclausule weg
+read-only-version-comment-head = de opdracht begint in een versiecommentaar (`/*! … */`), dat een server kan overslaan om in plaats daarvan uit te voeren wat erna komt; begin hem met de leesopdracht zelf
 guard-no-database = Geen database geselecteerd.
 guard-writes-one = Deze instructie wijzigt gegevens.
 guard-writes-several = Deze instructies wijzigen gegevens.

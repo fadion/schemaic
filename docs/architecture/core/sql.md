@@ -300,7 +300,11 @@ syntax error: T-SQL needs no `;` between statements and runs a bare name at the 
 as a procedure, so `SHOW CREATE TABLE t (a INT)` is `EXEC SHOW` followed by a real `CREATE
 TABLE`, which an exemption read off the shape alone let a writable connection run without asking
 (`show_create_is_still_a_write_where_show_is_no_read`). Every engine that has `SHOW` needs a `;`
-between statements, so there the `CREATE` can only be the word being shown.
+between statements, so there the `CREATE` is the word being shown **provided the `SHOW` is one the
+server reads**: in `/*M!999999 SHOW */ CREATE TABLE x (a INT)` a server below the marker's version
+skips the `SHOW` and runs the `CREATE`, which this exemption let a writable connection run past
+confirm-writes and the write log (release review v0.41.0, SB-L5-02). It is safe only because both
+callers refuse a head behind a version comment before they ask it — below, under `/*! … */`.
 **A read-only session does not refuse a write that is not transactional, so on PostgreSQL the
 text gate has to judge functions.** Replication slots and origins, statistics resets, WAL
 switches, restore points, backup markers, `pg_promote` and WAL-replay pause never call
@@ -470,6 +474,27 @@ therefore stops just past the **marker**, because its callers are the security g
 must see the body as the code the server will run. `executable_comment_end` is the other answer:
 the index past the whole run, marker, body and closing `*/`, for a caller asking what it may
 re-flow rather than what will execute. See `sqlfmt.rs` for what taking the gates' answer cost.
+**Reading the body as code is the safe answer for a refusal and the unsafe one for an admission,
+and the head allowlist admits.** A server *below* the marker's version skips the body and runs
+what follows, so a head read from inside one may be a head the server never sees:
+`/*M!999999 SELECT */ PURGE BINARY LOGS BEFORE NOW()` was a `SELECT` to `read_only_refusal` and
+`contains_write` and a `PURGE` to every MySQL and MariaDB, from v0.25.0 until the v0.41.0 release
+review (SB-L5-01). Measured after it, MariaDB 10.11 and MySQL 8.4.11 both skip such a comment and
+run what follows, and the read-only session `fetch_query` opens refuses a smuggled `CREATE TABLE`
+(ERROR 1792) but accepts `PURGE BINARY LOGS` (both servers; MySQL 8.4 with binary logging on) — so the MCP server's
+`run_query` and `schemaic query` could purge binary logs, `RESTART`, `CLONE` or `STOP REPLICA`.
+`head_follows_a_version_comment` asks what the lexer cannot: does a version comment open before
+the statement's first word — the word inside it or behind it, with whitespace, ordinary comments,
+punctuation and strings stepped over, and always `false` on a dialect without version comments.
+`read_only_refusal` asks it straight after the several-statements check and before the head,
+refusing with `ReadOnlyReason::VersionCommentHead` — not a write by its own account, since the
+message tells the caller to start the statement with the read itself — and `contains_write`
+counts such a statement a write before its head check, so `run_verdict`, `rerunnable_for_export`
+and `write_log::is_logged` follow. **The lexer is deliberately unchanged**: the deny scan still
+reads the body, so `SELECT /*!LOAD_FILE(…)*/` stays refused. And the rule is the head's alone —
+once the first word is plain code, every reading of the comments after it has the same head, so
+`SELECT /*!STRAIGHT_JOIN*/ …` stays a read (`a_version_comment_before_the_head_is_never_a_read`,
+`a_version_comment_after_the_head_still_leaves_a_read`).
 **The gate's *lexer* half is per dialect as well, and is where the real bypass was.** Whether a
 statement has ended is a dialect question, so the same text gets different — and individually
 correct — verdicts: `SELECT 'a\' ; DELETE FROM s; --'` is one statement on MySQL, whose

@@ -6291,6 +6291,11 @@ pub enum ReadOnlyReason {
     UnlistedCall { name: String },
     /// A row-locking `clause`.
     Locks { clause: &'static str },
+    /// The head sits inside, or behind, a version comment (`/*! … */`,
+    /// `/*M! … */`) — text a server below the marker's version skips, so the
+    /// head read here may not be the statement the server runs
+    /// ([`head_follows_a_version_comment`]).
+    VersionCommentHead,
 }
 
 impl ReadOnlyReason {
@@ -6316,6 +6321,11 @@ impl ReadOnlyReason {
                 "`{clause}` locks the rows it reads, which a read-only query does not; \
                  drop the locking clause"
             ),
+            ReadOnlyReason::VersionCommentHead => {
+                "the statement starts inside a version comment (`/*! … */`), which a server \
+                 may skip and run what follows instead; start it with the read itself"
+                    .to_string()
+            }
         }
     }
 }
@@ -6346,6 +6356,11 @@ pub fn read_only_refusal(sql: &str, dialect: SqlDialect) -> Result<(), ReadRefus
     let (words, called): (Vec<String>, Vec<bool>) = marked.into_iter().unzip();
     if multi {
         return refuse(ReadOnlyReason::Several, false);
+    }
+    // Before the head is read: a head from inside a version comment is one the
+    // server may skip (`head_follows_a_version_comment`).
+    if head_follows_a_version_comment(sql, dialect) {
+        return refuse(ReadOnlyReason::VersionCommentHead, false);
     }
     let heads = read_only_heads(dialect);
     let head = words.first().map(|s| s.as_str()).unwrap_or("");
@@ -6437,6 +6452,46 @@ fn locking_clause(words: &[String], k: usize) -> Option<&'static str> {
     }
 }
 
+/// Does a MySQL version comment (`/*! … */`, `/*!nnnnn … */`, MariaDB's
+/// `/*M! … */`) open before `sql`'s first word — that word inside it, or
+/// behind it?
+///
+/// **The question an admitting decision has to ask, and the lexer cannot.**
+/// [`skip_comment`] reads such a comment's body as code, because a server at or
+/// above the marker's version runs it, and a refusal gate must see what may
+/// run. But a server *below* the version skips the body and runs what follows,
+/// so a head read from it is a head the server may never see:
+/// `/*M!999999 SELECT */ PURGE BINARY LOGS BEFORE NOW()` is a `SELECT` to the
+/// head allowlist and a `PURGE` to every MySQL and MariaDB. Over-reading is the
+/// safe direction for the deny scan and the unsafe one for the head check,
+/// which *admits* — so the head check, and the `SHOW CREATE` exemption
+/// ([`names_what_show_shows`]) that leans on it, ask this as well. Once the
+/// first word is plain code, every reading of the comments after it has the
+/// same head.
+///
+/// An ordinary comment before the head hides nothing and is skipped. On a
+/// dialect without version comments this is always `false`.
+fn head_follows_a_version_comment(sql: &str, dialect: SqlDialect) -> bool {
+    let b = sql.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_whitespace() {
+            i += 1;
+        } else if executable_marker(b, i, dialect).is_some() {
+            return true;
+        } else if let Some(j) = skip_comment(b, i, dialect) {
+            i = j.max(i + 1);
+        } else if is_word_start(b[i]) {
+            return false;
+        } else {
+            // Punctuation, a string or a quoted name ahead of the first word:
+            // step over it and keep looking for the head.
+            i = skip_noncode(b, i, dialect).unwrap_or(i + 1).max(i + 1);
+        }
+    }
+    false
+}
+
 /// Is `words[k]` the word a `SHOW` statement shows — the `CREATE` of
 /// MySQL's `SHOW CREATE TABLE t` (and `DATABASE`, `VIEW`, `USER`, MariaDB's
 /// `SEQUENCE`, …), which prints a definition and creates nothing?
@@ -6454,7 +6509,11 @@ fn locking_clause(words: &[String], k: usize) -> Option<&'static str> {
 /// read head on every engine, so without this condition a writable SQL
 /// Server connection would have run that `CREATE` without asking. Every
 /// engine that has `SHOW` needs a `;` between statements, so there the
-/// `CREATE` can only be the word being shown.
+/// `CREATE` is the word being shown **provided the `SHOW` is one the server
+/// reads**: in `/*M!999999 SHOW */ CREATE TABLE x (a INT)` it is not, and the
+/// server runs the `CREATE`. Both callers refuse a head behind a version
+/// comment before they ask this ([`head_follows_a_version_comment`]), which
+/// is what makes word 0 here the server's own.
 ///
 /// Issue #35 — both gates refused every `SHOW CREATE` form as a write.
 fn names_what_show_shows(words: &[String], k: usize, dialect: SqlDialect) -> bool {
@@ -6592,6 +6651,12 @@ const WRITE_KEYWORDS: &[&str] = &[
 /// user marked read-only is the correct direction.
 pub fn contains_write(sql: &str, dialect: SqlDialect) -> bool {
     for (lo, hi) in statement_ranges(sql, dialect) {
+        // A head read from a version comment proves nothing about the
+        // statement the server runs, so it is no read head
+        // (`head_follows_a_version_comment`).
+        if head_follows_a_version_comment(&sql[lo..hi], dialect) {
+            return true;
+        }
         let (marked, _) = called_word_tokens(&sql[lo..hi], dialect);
         let (words, called): (Vec<String>, Vec<bool>) = marked.into_iter().unzip();
         match words.first().map(|s| s.as_str()) {
@@ -11091,6 +11156,105 @@ mod tests {
             "SHOW TABLES CREATE TABLE x (a INT)",
             d
         ));
+    }
+
+    /// **A version comment cannot supply the head.** The lexer reads an
+    /// executable comment's body as code, which is what the deny scan needs,
+    /// but a server whose version is below the marker skips the body and runs
+    /// what follows it. So `/*M!999999 SELECT */ PURGE BINARY LOGS …` was a
+    /// `SELECT` to both gates and a `PURGE` to the server — measured on
+    /// MariaDB 10.11, whose read-only session does not refuse `PURGE` either —
+    /// and a forged `SHOW` turned on the `SHOW CREATE` exemption for a real
+    /// `CREATE`. Release review v0.41.0, SB-L5-01 and SB-L5-02.
+    #[test]
+    fn a_version_comment_before_the_head_is_never_a_read() {
+        let d = SqlDialect::MySql;
+        let read_only = GuardPolicy {
+            dialect: d,
+            read_only: true,
+            confirm_writes: true,
+            no_database: false,
+        };
+        let writable = GuardPolicy {
+            read_only: false,
+            ..read_only
+        };
+        for sql in [
+            "/*M!999999 SELECT */ PURGE BINARY LOGS BEFORE NOW()",
+            "/*!99999 SELECT */ PURGE BINARY LOGS BEFORE NOW()",
+            "/*M!999999 SELECT */ RESTART",
+            "/*M!999999 SELECT */ CLONE LOCAL DATA DIRECTORY = '/tmp/c'",
+            "/*M!999999 SELECT */ STOP REPLICA",
+            "/*M!999999 SHOW */ CREATE TABLE x (a INT)",
+            "/*!99999 SHOW */ CREATE TABLE x (a INT)",
+            "/*M!999999 SHOW */ CREATE USER u IDENTIFIED BY 'pw'",
+            // The head in a later comment, the first one empty of words.
+            "/*!99999 */ /*M!999999 SELECT */ PURGE BINARY LOGS BEFORE NOW()",
+            // Behind punctuation, and split across two version comments the
+            // server reads differently.
+            "( /*!99999 SELECT */ PURGE BINARY LOGS BEFORE NOW())",
+            "/*!99999 SELECT */ /*!50000 PURGE BINARY LOGS BEFORE */ (SELECT NOW())",
+            // After an ordinary comment, which hides nothing.
+            "/* why */ /*M!999999 SELECT */ PURGE BINARY LOGS BEFORE NOW()",
+        ] {
+            assert!(super::read_only_reason(sql, d).is_err(), "{sql}");
+            assert!(super::contains_write(sql, d), "{sql}");
+            assert!(crate::write_log::is_logged(sql, d), "{sql}");
+            assert!(!super::rerunnable_for_export(sql, d), "{sql}");
+            assert!(
+                matches!(
+                    run_verdict(&[sql.to_string()], read_only),
+                    RunVerdict::Block(_)
+                ),
+                "{sql}"
+            );
+            assert!(
+                matches!(
+                    run_verdict(&[sql.to_string()], writable),
+                    RunVerdict::Confirm(_)
+                ),
+                "{sql}"
+            );
+        }
+        // Not a write by its own account: the refusal says what to change.
+        let r = super::read_only_refusal("/*!99999 SELECT */ PURGE BINARY LOGS BEFORE NOW()", d)
+            .unwrap_err();
+        assert_eq!(r.reason, ReadOnlyReason::VersionCommentHead);
+        assert!(!r.writes);
+    }
+
+    /// The rule is about the **head** alone: a version comment after it, an
+    /// optimiser hint, and an ordinary comment before it all leave a read a
+    /// read, and the body of one after the head is still scanned for what it
+    /// would run.
+    #[test]
+    fn a_version_comment_after_the_head_still_leaves_a_read() {
+        let d = SqlDialect::MySql;
+        for sql in [
+            "SELECT /*!STRAIGHT_JOIN*/ a FROM t",
+            "SELECT /*! SQL_NO_CACHE */ a FROM t",
+            "SELECT /*+ MAX_EXECUTION_TIME(1000) */ a FROM t",
+            "/* why */ SELECT 1",
+            "-- why\nSELECT 1",
+            "# why\nSELECT 1",
+            "SHOW CREATE TABLE t /*!50000 */",
+            "  SHOW CREATE TABLE t",
+        ] {
+            assert_eq!(super::read_only_reason(sql, d), Ok(()), "{sql}");
+            assert!(!super::contains_write(sql, d), "{sql}");
+        }
+        // …and its body still meets the deny list.
+        assert!(super::read_only_reason("SELECT /*!LOAD_FILE('/etc/passwd')*/", d).is_err());
+        assert!(super::contains_write(
+            "SELECT * FROM t /*!INTO OUTFILE '/tmp/x'*/",
+            d
+        ));
+        // Only MySQL has version comments: elsewhere `/*!…*/` is an ordinary
+        // comment, which the lexer skips whole, so the head is what follows.
+        assert_eq!(
+            super::read_only_reason("/*!99999 PURGE */ SELECT 1", SqlDialect::Postgres),
+            Ok(())
+        );
     }
 
     /// (S4-L6-01) **Every head the unattended gate admits is a read to the
